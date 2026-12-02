@@ -1,0 +1,13 @@
+[
+  { "name": "Hate", "source": "Prompt", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Hate", "source": "Completion", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Sexual", "source": "Prompt", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Sexual", "source": "Completion", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Violence", "source": "Prompt", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Violence", "source": "Completion", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Selfharm", "source": "Prompt", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Selfharm", "source": "Completion", "enabled": true, "blocking": true, "action": "BLOCKING", "severityThreshold": "Medium" },
+  { "name": "Jailbreak", "source": "Prompt", "enabled": true, "blocking": true, "action": "BLOCKING" },
+  { "name": "Protected Material Text", "source": "Completion", "enabled": true, "blocking": true, "action": "BLOCKING" },
+  { "name": "Protected Material Code", "source": "Completion", "enabled": true, "blocking": true, "action": "BLOCKING" }
+]

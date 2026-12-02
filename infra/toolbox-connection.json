@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "category": "RemoteTool",
+    "authType": "UserEntraToken",
+    "audience": "https://ai.azure.com",
+    "target": "https://cog-webgrounding-20261201.services.ai.azure.com/api/projects/web-grounding-workbench/toolboxes/wgw-web-search/versions/1/mcp?api-version=v1",
+    "isSharedToAll": false
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@app/comparison-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js",
+    "test": "vitest run --root ../.. services/comparison-gateway/tests",
+    "lint": "eslint src/ tests/"
+  },
+  "dependencies": {
+    "@app/shared": "0.1.0",
+    "@azure/ai-projects": "2.11.0",
+    "@azure/identity": "4.14.1",
+    "mdast-util-from-markdown": "2.1.0",
+    "zod": "^4.1.12"
+  }
+}

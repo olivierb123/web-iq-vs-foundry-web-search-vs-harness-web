@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+.azure/
+.foundry/
+.state/
+.vscode/
+*.log
+*.tsbuildinfo
+*Zone.Identifier
+.DS_Store
