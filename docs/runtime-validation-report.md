@@ -1,5 +1,13 @@
 # Runtime Validation Report
 
+## README and Screenshot Walkthrough
+
+The root README was rewritten around four audience-facing sections: What We Are Demonstrating, Workbench Walkthrough, Architecture and Setup. Historical operation/approval chronology stays in this report rather than the introduction. The walkthrough follows the unified scenario-dependent UI, explains exact consent and separate search/fetch stages, and links three repository-owned PNG screenshots. Architecture includes a Mermaid diagram and the actual thin-API/shared-contract/provider boundaries. Setup distinguishes cloud-free UI exploration from the deliberately pinned live environment and explains private configuration, two-terminal startup, proxy connectivity, costs, Scope requirements and in-memory retention.
+
+Final screenshots were captured at 1440 by 900 in isolated headless Windows Edge using temporary Playwright 1.65.2 tooling, reduced motion and disabled screenshot animations. The overview and unchecked confirmation are actual UI captures without submission. The populated search/fetch image uses two browser-intercepted SYNTHETIC responses, labelled both in the image and its README caption; it is not new live provider evidence. Both stages were intercepted, unexpected API attempts were zero, and actual provider calls were zero. Capture contexts were closed afterward. Existing user browser sessions, application processes, credentials and provider policies were unchanged.
+
+Documentation verification covers the four-section Markdown structure, relative links and heading anchors, all three PNG assets, actual CLI option parsing and CRLF-aware diff checks. No application source or dependency manifest changed, so the prior 553-test/lint/build gate remains the latest code gate rather than a newly claimed run. The original article and its date remain preserved. No cloud operation, paid inference, commit or push was performed for this documentation update.
+
 ## Unified Scenario-Aware Workbench
 
 Request configuration and evidence now share one responsive view. Desktop places a compact request panel beside the results; smaller screens stack them. Separate Workbench/Evidence navigation was removed, and /evidence remains an alias for the combined view. Source settings expand on demand with active filter counts; source selection appears only after a returned receipt. Empty results use one compact state. A first returned record fills the evidence area, subsequent records select the latest two for comparison, and record metadata/request snapshots remain under Request details. All records stay available in their independent selectors.

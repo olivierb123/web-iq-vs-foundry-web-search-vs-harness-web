@@ -1,144 +1,200 @@
 # Web Grounding Workbench
 
-A dark request-and-results workbench for comparing five web-grounding paths, based on the original [December 1, 2026 draft](Web-IQ-vs-Foundry-Web-Search-vs-Harness-Web.md). Configure a request, confirm its exact outbound content, and compare actual results, citations and tool events.
+A hands-on comparison of **searching the web, attaching search tools to agents, and reading specific pages with a managed harness**. One workbench makes the request, consent, returned sources and exposed tool activity visible.
 
-The usable application is the TypeScript/React/Fluent UI workspace in [services/comparison-workbench](services/comparison-workbench), with a thin server API implemented in [services/comparison-gateway/src/demoApi.ts](services/comparison-gateway/src/demoApi.ts). The folder retains its historical name, but the active demo no longer uses the gateway review/allowance controller. Offline inspection needs no accounts, credentials, Azure resources, server or database. UI drafts, consent and selected records are in memory. Private provider configuration and credentials remain server-side and ignored by Git.
+[What We Are Demonstrating](#what-we-are-demonstrating) | [Workbench Walkthrough](#workbench-walkthrough) | [Architecture](#architecture) | [Setup](#setup)
 
-## Current Demo
+## What We Are Demonstrating
 
-All four shipped scenario presets and all five routes now have fresh successful live checks through the app API. The combined scenario also passed the actual browser search, returned-source selection and separate fetch-confirmation flow. Foundry search routes now require their attached search tool; the decoder accepts valid native page-opening actions and overlapping toolbox citations without inventing evidence. Earlier failures and preview limitations remain in the runtime report; this is not a guarantee that every arbitrary query will bypass provider errors or content-safety controls.
+"Give an agent web access" can mean different things. This demo separates three decisions:
 
-| Route / Stage | Latest Live Result |
+- **Source selection:** query Web IQ directly with explicit site filters or an existing saved Scope.
+- **Tool attachment:** give a Foundry agent direct web search or a reusable toolbox search attachment.
+- **Page reading:** ask the native Microsoft Copilot managed harness to read a known URL, or discover sources first and then read selected originals.
+
+| Route | What It Demonstrates |
 | --- | --- |
-| Standalone Web IQ / banking | HTTP 200, five citations on the approved BIS/EBA domains |
-| Foundry direct / partner briefing | HTTP 200, two citations and five completed web actions |
-| Foundry toolbox / partner query | HTTP 200, five citations and a completed toolbox search |
-| Native Harness Web / migration read | HTTP 200, one fetched URL and completed native web_fetch |
-| Combined search | HTTP 200, five returned source candidates |
-| Combined selected-source fetch | HTTP 200, the selected page read after separate fetch-only consent |
+| Standalone Web IQ | Application-controlled retrieval through the Web IQ Auto API, with explicit Web/News and source settings. |
+| Foundry direct Web search | A Foundry agent using its directly attached `web_search` tool. |
+| Foundry toolbox Web search | A Foundry agent using a configured MCP toolbox search connection. |
+| Native Harness Web | The real Microsoft Copilot managed harness reading a supplied public URL with native Web. |
+| Search then fetch | An application-coordinated handoff: discover sources, let the user select URLs, then read those originals with the native harness. |
 
-This verification used seven of the separately approved twelve calls, including one initial direct-search decoder failure preserved in the report. No further live calls were needed. The completed combined results remain available in the existing Evidence tab; the latest frontend also marks a fetch workflow finished and clears its consumed selection so it cannot offer a misleading replay.
+The point is to inspect **which path ran, what sources came back, and what execution evidence is exposed**. This is not a benchmark, a claim of feature parity, or proof that an attachment name identifies its underlying search engine. The combined route is a workflow, not a sixth search engine or a cloned harness session.
 
-The [runtime report](docs/runtime-validation-report.md) records actual direct/toolbox results and the separately consented search/fetch workflow. The local [Evidence view](http://127.0.0.1:34417/evidence) shows records retained in the current browser tab, not a persistent result store. Missing engine identity, dates, native HTTP status and redirect-chain details remain Unknown. Native fetching is confined to the reviewed three-host enforced policy; this demo does not claim independent redirect-hop or production certification.
+The original [Search, Wrap, Fetch article](Web-IQ-vs-Foundry-Web-Search-vs-Harness-Web.md), dated December 1, 2026, remains unchanged. Actual successes, earlier failures and verification limits are recorded separately in the [runtime validation report](docs/runtime-validation-report.md).
 
-The historical completion ledger remains at nine checks, plus the separately approved single corrected-key Web IQ request: ten checks overall. Neither ledger was reset. The user subsequently approved uncapped local manual testing, described below; assistant-run paid checks still require separate finite approval. Enter any replacement key only in the ignored server-side credential file or a private terminal prompt, never in chat.
+## Workbench Walkthrough
 
-## Manual Testing
+### 1. Choose a Scenario
 
-The current local demo explicitly selects the thin API through the private server configuration's `manualTestingEnabled: true`. Manual requests have no count cap; provider charges still apply. A no-config server still refuses execution, and an environment variable cannot enable this mode.
+Configuration and evidence share one screen. The request panel stays compact, while the evidence area expands for returned results. On smaller screens they stack vertically.
 
-The app sends one exact-consent request to `POST /api/run`. There are no configuration-review IDs, allowance IDs, gateway sessions or health/preparation calls in this browser flow. The thin API keeps the Web IQ key and Azure credential handling server-side, validates identities and pinned provider metadata for the submitted request, dispatches the selected route and normalizes returned evidence. Combined search/fetch still uses a one-use returned source receipt because the user must choose actual returned sources.
+![Unified workbench with banking configuration and an empty evidence area](docs/images/workbench-overview.png)
 
-In the updated [workbench](http://127.0.0.1:34417/?build=unified-workbench), choose a scenario and one of its supported routes, enter the public request, and use **Run live** at the top of Request configuration. Opening or cancelling its pop-up makes no network request. Only checking consent and pressing **Confirm and run** sends the API request. Results appear automatically in the adjacent evidence area; later runs select the latest two records for comparison. Combined search and selected-source fetch need separate confirmations.
+*The workbench before execution. No result or source freshness is implied by a selected preset.*
 
-The banking and fresh standalone Web IQ defaults now use explicit Web-only site filters for `bis.org` and `eba.europa.eu`, with no saved Scope name. News is off because per-call site filters do not constrain News. The user explicitly approved this replacement for the uncreated `ApprovedRegulators` example; it is not an automatic fallback from a rejected scoped request. Saved Scope remains available for an actual Scope in the selected Web IQ AppID's billing-account collection. Selecting it starts with an empty name and validates the documented 1-128 ASCII letters/digits/dot/underscore/hyphen format. Missing or rejected named Scopes still fail closed.
+The scenario controls the available routes so that the demo does not offer misleading combinations:
 
-The active page has a Run request control, not a gateway panel, Ready/degraded state, expiring review or allowance management. A failed request reports a fixed provider/server error without disabling later requests or automatically retrying. Web IQ HTTP 400 is reported explicitly rather than as a gateway-management problem. The private operator Stop/resume commands still provide an emergency pause. This is a trusted-local demo, not technical proof of a human click or production multi-user authorization; assistant-run paid requests still require their own finite approval. Keep the local server terminal running; no operating-system startup service is installed.
-
-Latest live check: the complete UI-to-API-to-Web-IQ flow returned HTTP 200 and five Microsoft Learn citations on December 2, 2026. Both separately approved diagnostic checks succeeded; the earlier HTTP 400 was not reproduced, and its original cause is not claimed to be proven. See [the runtime report](docs/runtime-validation-report.md).
-
-If Web IQ rejects a later request, the workbench shows its recognized provider error code, a recognized parameter name when supplied, and a safe trace ID, never raw provider messages or credentials. The latest reported rejection was `HandlerInvalidInput` with parameter `scopeName`; this identified a named-Scope rejection and led to the explicitly approved default correction above. It does not establish that every older HTTP 400 had the same cause. The [official error reference](https://learn.microsoft.com/en-us/web-iq/reference/error-handling) also distinguishes blocked-header and application-identity errors. No new paid request was sent for the default correction.
-
-## Run Locally
-
-Use Node.js 22.12 or newer within the tested Node 22 line. Validation used Node.js 22.22.1 and npm 9.2.0 in Ubuntu WSL.
-
-To view the offline demo in the current Windows editor window, run these commands from this repository root in Ubuntu WSL and open the printed loopback URL in the editor's browser:
-
-```sh
-npm run build
-npm --prefix services/comparison-workbench run preview -- --host 127.0.0.1 --port 0
-```
-
-This serves built static files, not a source-watching dev server. Keep that terminal running while reviewing the app. It requires no preview extension, Windows Node installation, or window switch. It does not provide or complete the scaffold extension's separate UI-approval gate, and it does not enable provider calls.
-
-For the separate native approval panel, the scaffold's Frontend Preview must run in a WSL-hosted VS Code window with Azure Resources installed and activated in WSL. Opening a `\\wsl.localhost\...` folder in a Windows-hosted window does not move its preview launcher into Linux: Windows CMD rejects that working directory and cannot use Ubuntu's npm. That extension issue is not required to view the offline app above. Azure Resources 0.13.3 deliberately hides its internal preview command from the Command Palette; do not search for it there. Its Copilot tool is `open_frontend_preview_view`, with `frontendFolder` set to `services/comparison-workbench`; discovery and approval remain separate from this static preview.
-
-For source-watching development, from this repository root:
-
-```sh
-npm install
-npm run build
-npm run dev
-```
-
-Use the local URL printed by Vite. When the scaffold UI-approval preview is open, it owns the development server; do not start a second one. The build compiles the shared package before the frontend. `npm start` serves the built frontend instead.
-
-## Historical Gateway Setup
-
-The following describes the earlier gateway/default-disabled setup. The current educational demo uses the thin consent-only API above; its browser does not call the review or allowance workflow.
-
-From a fresh local session, after `npm run build`, run the gateway in one Ubuntu WSL terminal:
-
-```sh
-npm run gateway
-```
-
-It binds only to `127.0.0.1:8787`. In another terminal, start the production frontend:
-
-```sh
-npm --prefix services/comparison-workbench run preview -- --host 127.0.0.1 --port 0
-```
-
-The frontend defaults to the matching loopback API target. If port 8787 is occupied, `npm run gateway -- --port 0` chooses a free port; set server-only `COMPARISON_GATEWAY_URL` to its printed HTTP origin when launching the frontend. Only literal `127.0.0.1` targets are accepted, and the value is not bundled for the browser. Do not restart an active review session or start duplicate servers merely to follow these fresh-session examples.
-
-The workbench checks loopback gateway availability when it opens. That local health request is not a provider probe or inference call. In manual mode, Run handles further read-only preparation automatically; there is no provider polling or automatic paid request. The no-config executable still reports `liveEnabled: false`, `configurationStatus: unconfigured`, no reviewed routes and no finite approvals, so live execution remains disabled there. A missing gateway does not block offline request inspection.
-
-| Method | Path | Default behavior |
+| Scenario | Available Routes | Try It To See |
 | --- | --- | --- |
-| GET | `/api/health` | Local status only; `providersProbed: false` |
-| GET | `/api/executions/completed` | Unavailable without registered evidence and verified original conversation; no arbitrary IDs or inference |
-| POST | `/api/configuration/review` | Accepts opaque server-owned references; reports unconfigured with the empty production registry |
-| POST | `/api/live/execute` | Refuses with `409 LIVE_DISABLED` |
+| Banking / FSI regulator watch | Standalone Web IQ | Retrieval restricted to the configured regulator sources. |
+| IBM + Microsoft quarterly partner briefing | Foundry direct or toolbox Web search | Two attachment patterns for the same public briefing question. |
+| Coding / migration source read | Native Harness Web | Reading a documentation URL you already know. |
+| Search, then read primary sources | Search then fetch; direct or toolbox discovery | Finding documentation before choosing which original pages to read. |
 
-The no-config server cannot be enabled with `LIVE_EXECUTION_ENABLED=true`. It registers no real adapters and loads no credentials; there is no browser configuration-write or manual-mode enable endpoint, and authority is not persisted. Synthetic tests cover expiring reviews, exact-request consent, finite and explicitly uncapped authority, concurrency, latched stop/resume and one-use source receipts. A finite attempt count is not a hard token or dollar ceiling. Configured native fetching additionally requires the explicit managed-egress demo boundary and the pinned reader/policy checks; it is not enabled by removing a count cap.
+These are curated demo pairings, not universal restrictions on the providers. Routes with a single valid choice are selected automatically. Unsupported or stale pairings cannot open or send consent.
 
-The UI wiring validates typed responses, requires fresh matching review/approval state and explicit exact-request consent, prevents duplicate submissions, and performs no automatic retries. Evidence retains only decoded returned records, with each record's own request snapshot; missing historical snapshots remain Unknown. These paths are synthetic-test verified, not proof of actual provider behavior.
+### 2. Configure and Confirm the Request
+
+Edit the public query, or supply the known URL for a native read. Expand **Web IQ sources** when changing source settings. The banking preset starts with `bis.org` and `eba.europa.eu`, Web enabled and News disabled; per-call site filters do not constrain News.
+
+**Saved Scope** references a Scope that already exists in the Web IQ app's billing-account collection. It does not save one in this UI. Create and publish it in the [Web IQ Scopes portal](https://webiq.microsoft.ai/scopes), then enter its name here. The app requires `failOnMissingScope: true` and a returned `scopeApplied: true`; it never silently retries an unscoped search. See [Microsoft's Scope guide](https://learn.microsoft.com/en-us/web-iq/guides/create-scopes) for publication and propagation details.
+
+Select **Run live**, **Run search stage** or **Read selected sources**, depending on the current stage. The dialog shows the exact request and outbound stage. Consent starts unchecked; opening or cancelling the dialog sends nothing. Checking consent and selecting **Confirm and run** submits one request. **Provider charges apply.** Use public inputs, not confidential or personal information.
+
+![Unchecked confirmation dialog showing the exact request and outbound search stage](docs/images/request-consent.png)
+
+*Exact-request confirmation in the running UI, captured without submitting a provider request.*
+
+### 3. Inspect the Evidence
+
+Returned records appear automatically beside the request. The first record fills the results area; later runs select the latest two for comparison. Each selector can revisit earlier records from the current browser session.
+
+- **Results:** returned final text or attributed source entries. Standalone Web IQ displays source links and metadata rather than retaining raw grounding passages.
+- **Citations:** returned source URLs, titles and available source dates.
+- **Tool Events:** exposed tool names, completion states and available reported times, not inferred actions from assistant narration.
+- **Request details:** the selected record's original request, stage, IDs, reported usage and metadata. Editing the current request never rewrites an earlier record.
+
+Missing dates, engine identity, usage and native HTTP/redirect details stay **Unknown**. A citation date is not a new verification date, and a successful fetch alone does not establish citations. Browser records and source-selection receipts are in memory, not a persistent results database.
+
+### 4. Discover, Select, Then Read
+
+Use **Search, then read primary sources** to demonstrate the two-stage workflow:
+
+1. Choose direct or toolbox discovery and confirm the search-only request.
+2. Select one to five URLs from the returned source list. The app does not invent or automatically select candidates.
+3. Select **Read selected sources** and confirm the separate fetch-only request.
+4. Compare the search and fetch records side by side. A completed search is not labelled a completed reading workflow.
+
+![Illustrative search and fetch records beside the compact request panel](docs/images/search-then-fetch.png)
+
+*SYNTHETIC UI WALKTHROUGH: populated records in this image are browser-intercepted examples, not a new live provider run. Actual provider verification is documented in the runtime report.*
+
+The reader is restricted to the reviewed `learn.microsoft.com`, `github.com` and `raw.githubusercontent.com` hosts. This is why the combined preset uses documentation discovery rather than regulator-page reading. Changing the scenario, query or search provider invalidates the previous selection and consent. Expired or consumed receipts require a new search; fetch never silently repeats discovery.
+
+## Architecture
+
+```mermaid
+flowchart LR
+		UI["React / Fluent UI workbench"] -->|"Same-origin request through Vite proxy"| API["Node.js thin demo API"]
+		API -->|"web-iq"| WIQ["Web IQ Auto API"]
+		API -->|"foundry-direct"| DIRECT["Foundry agent: direct web_search"]
+		API -->|"foundry-toolbox"| TOOLBOX["Foundry agent: MCP search toolbox"]
+		API -->|"harness-web"| READER["Microsoft Copilot managed harness: native Web"]
+		API -->|"Decoded result, citations and exposed events"| UI
+		SHARED["Shared Zod contracts and request plans"] -.-> UI
+		SHARED -.-> API
+```
+
+The active app is **Node.js ESM, TypeScript, React and Fluent UI v9**. It has no Python application runtime or database.
+
+| Component | Responsibility |
+| --- | --- |
+| [Workbench](services/comparison-workbench) | Scenario-dependent controls, exact-request confirmation, source selection and inline evidence comparison. |
+| [Thin demo API](services/comparison-gateway/src/demoApi.ts) | Server-only credentials, configured identity and provider-metadata checks, dispatch, evidence normalization and request concurrency. The folder retains its historical gateway name. |
+| [Shared contracts](services/shared) | Canonical request/response schemas, source-policy planning and stage validation. |
+| [Provider transports](services/comparison-gateway/src) | Separate Web IQ, Foundry direct/toolbox and native harness integrations. No model-only or application-fetch substitute for the harness. |
+| [Infrastructure](infra/README.md) | Reviewed infrastructure definitions and preparation history, not an automatic complete deployment. |
+
+The active HTTP flow uses `POST /api/run` with the request and its exact stage consent. `GET /api/status` reports process/configuration availability, not a successful provider probe. There are no review/allowance IDs in the active browser flow. Historical review/finite-execution code is retained separately and is not the manual demo controller.
+
+For **Search then fetch**, the API first returns an expiring source receipt bound to the query, provider and returned URLs. A later, separately consented request consumes that receipt before native reading. Search and fetch remain distinct records.
+
+The harness remains the exact `microsoft_copilot_preview` Microsoft Copilot managed harness, not a GitHub Copilot harness or a plain model Responses replacement. Credentials, permissions, tool approvals, raw grounding/tool bodies and hidden reasoning are not transferred into the UI. Provider failures are not automatically retried or converted into successful evidence.
+
+This is a loopback, trusted-user demonstration, **not production multi-user authentication, a hard spending cap, or independently certified redirect-hop enforcement**. Source filters do not grant access or create a compliance boundary. Applicable preview availability, provider terms and content-safety rules still apply.
+
+## Setup
+
+### Prerequisites
+
+- Node.js 22.12 or newer in the tested Node 22 line; validation used Node.js 22.22.1 and npm 9.2.0.
+- Git and npm. The tested Windows workflow runs the commands below inside Ubuntu WSL, from the repository root.
+- No cloud account is needed to explore the UI. Live calls additionally require the reviewed provider resources, identity and private configuration described below.
+
+```sh
+git clone https://github.com/olivierb123/web-iq-vs-foundry-web-search-vs-harness-web.git
+cd web-iq-vs-foundry-web-search-vs-harness-web
+npm ci
+npm run build
+```
+
+### Explore the UI Without Provider Calls
+
+```sh
+npm --prefix services/comparison-workbench run preview -- --host 127.0.0.1 --port 34417 --strictPort
+```
+
+Open **http://127.0.0.1:34417/**. Scenario selection, request editing and consent inspection work without an API server. There are no fabricated provider results. Confirming a run cannot succeed without a configured backend.
+
+For source-watching frontend development, use `npm run dev` after the initial build and open Vite's printed URL. The active application is under [services](services); the root-level JavaScript UI/server files are historical prototypes, not this workbench.
+
+### Run the Configured Live Demo
+
+**A fresh clone is not a provisioned live environment.** The backend deliberately validates pinned account/project/model/agent metadata and the approved caller identity in [operatorConfig.ts](services/comparison-gateway/src/operatorConfig.ts). An API key or a changed JSON file alone cannot point it at another tenant. Adapting the demo to another deployment requires a separately reviewed update to those pins, infrastructure and configuration; do not remove checks to make it run.
+
+For the already reviewed environment, an authorized operator needs:
+
+1. The signed-in Azure CLI identity matching the configured tenant, subscription and caller, with the required resource access.
+2. The pinned model, direct-search agent, toolbox/connection and Microsoft Copilot native reader, including the reviewed content-safety and three-host egress policy.
+3. A Web IQ resource/app binding, accepted applicable terms, and a runtime key supplied privately for standalone Web IQ.
+4. An ignored JSON operator configuration inside `services/comparison-gateway/operator/`. Set `manualTestingEnabled` and `operatorExecutionEnabled` explicitly to `true` for the reviewed manual demo. The [configuration contract](services/comparison-gateway/src/operatorConfig.ts) is authoritative; legacy preparation examples are not a ready-made live configuration.
+
+The operator configuration and `services/comparison-gateway/operator/webiq-credentials.json` are intentionally not distributed. The latter contains the `apiKey` property and must be a private regular file with mode `0600`. Never put keys in frontend environment variables, README examples, chat or source control. Saved Scopes are optional and must be created separately in Web IQ, not invented as example names.
+
+Once the authorized operator has prepared `operator/demo.json`, start the API in **terminal 1**:
+
+```sh
+node services/comparison-gateway/dist/cli.js \
+	--port 46137 \
+	--config services/comparison-gateway/operator/demo.json \
+	--operator-stdin
+```
+
+Replace `demo.json` with the actual reviewed configuration filename. Do not create a second server over an existing session. Starting without configuration leaves execution disabled; setting an environment variable does not enable it.
+
+Start the frontend in **terminal 2**, pointing its server-side proxy at the API:
+
+```sh
+COMPARISON_GATEWAY_URL=http://127.0.0.1:46137 \
+	npm --prefix services/comparison-workbench run preview -- \
+	--host 127.0.0.1 --port 34417 --strictPort
+```
+
+Open **http://127.0.0.1:34417/**. A read-only connectivity check is:
+
+```sh
+curl --fail http://127.0.0.1:34417/api/status
+```
+
+A `ready: true` response confirms configured API availability, not live inference success. Manual runs have no request-count cap and incur provider charges. Assistant-driven paid checks require separate finite approval. The API's private operator stdin accepts `{"command":"stop"}` for an emergency pause.
+
+### Keep It Running and Troubleshoot
+
+- **Keep both terminals running.** Closing them or their VS Code session stops the app; no operating-system background service is installed. Restart the same two commands to restore it.
+- **Port occupied:** do not stop another demo. Choose free ports and set `COMPARISON_GATEWAY_URL` to the API's actual HTTP `127.0.0.1` origin.
+- **Page loads, but runs fail:** check the API terminal and the proxied `/api/status`, then inspect the displayed error. A connectivity status is not proof of provider access, valid Scope propagation or an unrestricted prompt.
+- **Saved Scope rejected:** verify the published name belongs to the selected Web IQ billing-account collection. The app intentionally refuses an unscoped fallback.
+- **Evidence disappeared:** results live in the browser tab; closing/reloading it clears them. API restarts invalidate in-memory source receipts. This demo does not restore native execution history.
+
+### Verify Changes
 
 ```sh
 npm test
-npm run test:infra
 npm run lint
 npm run build
+npm run test:infra
 ```
 
-## Azure AI Preparation History
-
-The separately approved preparation includes [dedicated Bicep and definition plans](infra/README.md), a [Foundry gateway composition](services/comparison-gateway/README.md), and staged source-selection UI. Later approvals deployed the five-resource foundation, one direct agent and the existing policy correction. Synthetic gates and actual direct-response recovery are distinguished in the runtime report; no role was granted. No-config startup still makes no provider calls and grants no live authority.
-
-The authoring plan refuses `--apply`; the toolbox connection is a review-blocked draft, and guarded resource authoring is not complete. Native Harness Web and combined fetch remain unavailable. Standalone Web IQ requires separate eligibility, onboarding and content-use review; direct Foundry search does not impersonate it. See the [exact proposal and approval stages](.azure/live-deployment-proposal.md) before any deployment or paid test. A passing local build is not deployment readiness or provider verification.
-
-The initial foundation preflight rejected omitted `contentFilters`. The first correction passed Provider validation; actual deployment then exposed NONE-action defaults. A separately approved update now explicitly sets all eleven actions to BLOCKING and reads back exactly, preserving thresholds, enabled/blocking fields and egress. Earlier receipts remain unchanged; direct-response evidence does not certify other routes or production readiness.
-
-## Application
-
-| Page | Path | Content |
-| --- | --- | --- |
-| Workbench | `/` | Compact request configuration and inline actual results, citations and tool events; source settings and record details expand on demand |
-
-The former `/evidence` URL opens the same combined workspace. There are no separate Workbench/Evidence navigation tabs. One returned record fills the evidence area; two or more enable side-by-side selection without discarding earlier records.
-
-Scenario-dependent route choices keep the five implementations available through meaningful demo pairings:
-
-| Scenario | Available Route |
-| --- | --- |
-| Banking / FSI regulator watch | Standalone Web IQ, retaining its explicit source filters |
-| IBM + Microsoft quarterly partner briefing | Foundry direct or toolbox Web search |
-| Coding / migration source read | Native Harness Web for the known documentation URL |
-| Search, then read primary sources | Search then fetch, with direct or toolbox search followed by separately confirmed native reading |
-
-These are curated UI choices, not claims that a provider can only serve one scenario. Unsupported or stale pairings cannot open or send consent. Changing a scenario or search provider invalidates previous consent and source selections; returned records retain their own original request snapshots. The native reader's existing source policy is unchanged.
-
-Source Guide, Blog Draft, request-preview and policy-status panels are no longer part of the UI. The original article remains preserved in the repository. The dark theme applies to both the workbench and Fluent UI controls, including menus and the consent dialog.
-
-[services/shared](services/shared) contains the canonical Zod contracts, catalogs and pure request builder. [The API seam](services/comparison-workbench/src/api/index.ts) composes the intended bundled offline client with a same-origin HTTP client, not fake provider responses. Development-only synthetic UI states are explicitly labeled and never populate actual evidence; production hides their controls.
-
-## Boundaries
-
-All capability statements remain draft-derived until verified. The disputed source-selector limits are preserved as unverified, not enforced as established service facts. Source controls are not security or compliance boundaries; URL validation does not establish DNS/redirect or managed-sandbox egress enforcement.
-
-The gateway, deployed resources, narrowly scoped toolbox role, bounded provider checks and initial public GitHub publication were separately approved; their historical outcomes are in the runtime report. The later manual-testing approval changes only local user-driven request limits, not Azure permissions, source policy or assistant inference authority. New cloud changes or assistant-run paid checks require separate approval. Native Harness Web continues to use the actual Microsoft Copilot `microsoft_copilot_preview` managed sandbox, never an application HTTP fetch labeled as harness execution.
-
-Existing root-level JavaScript prototype files remain separate and unwired. Their synthetic tests do not certify provider behavior. Use the TypeScript gateway workspace, not that prototype.
-
-See the [runtime validation report](docs/runtime-validation-report.md) for passed gates, observed browser checks and remaining limitations, and the [integration hand-off](.azure/integration-plan.md) for the restricted next phase.
+The default test suites use synthetic fixtures and do not authorize live inference. See the [runtime validation report](docs/runtime-validation-report.md) for measured outcomes, remaining limitations and the distinction between UI checks and actual provider execution.
