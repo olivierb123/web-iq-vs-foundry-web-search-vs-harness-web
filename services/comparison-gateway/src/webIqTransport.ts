@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { z as schema } from 'zod';
-import { buildPlan, ExecutionRecordSchema } from '@app/shared';
-import type { ExecutionRecord, NormalizedRequestInput } from '@app/shared';
+import { buildPlan, ExecutionRecordSchema, ProviderDiagnosticSchema } from '@app/shared';
+import type { ExecutionRecord, NormalizedRequestInput, ProviderDiagnostic } from '@app/shared';
 import { GatewayError } from './errors.ts';
 import type { OperatorConfig } from './operatorConfig.ts';
 import { safeCitationUrl } from './publicEgress.ts';
@@ -17,6 +17,41 @@ const resultSchema = schema.object({ evidence: schema.object({ type: schema.enum
   content: schema.string().max(500000) }).passthrough(), citations: schema.array(citationSchema).max(50) }).passthrough();
 const responseSchema = schema.object({ results: schema.array(resultSchema).max(100),
   scopeApplied: schema.boolean().nullable().optional(), traceId: schema.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).passthrough();
+
+export function normalizeWebIqError(input: unknown, status: number, secret: string): ProviderDiagnostic {
+  const parsed = schema.object({ errorCode: schema.string().max(128).optional(), traceId: schema.string().max(256).optional(),
+    userMessage: schema.string().max(8192).optional(), technicalDetails: schema.string().max(8192).optional() }).passthrough().safeParse(input);
+  const candidate = parsed.success ? parsed.data : {};
+  const code = ProviderDiagnosticSchema.shape.code.safeParse(candidate.errorCode);
+  const traceId = candidate.traceId && /^[A-Za-z0-9_-]{1,128}$/.test(candidate.traceId)
+    && (!secret || !candidate.traceId.includes(secret)) ? candidate.traceId : null;
+  const text = `${candidate.userMessage ?? ''} ${candidate.technicalDetails ?? ''}`;
+  const parameters = ProviderDiagnosticSchema.shape.parameter.unwrap().options;
+  const parameter = parameters.find(name => new RegExp(`\\b${name}\\b`, 'i').test(text)) ?? null;
+  return ProviderDiagnosticSchema.parse({ provider: 'web-iq', httpStatus: status,
+    code: code.success ? code.data : 'Unknown', parameter, traceId });
+}
+
+async function readErrorDiagnostic(response: Response, secret: string): Promise<ProviderDiagnostic> {
+  const reader = response.body?.getReader();
+  let payload: unknown;
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+      for (;;) {
+        const item = await reader.read();
+        if (item.done) break;
+        bytes += item.value.byteLength;
+        if (bytes > 32768) throw new Error('Error response too large');
+        chunks.push(item.value);
+      }
+      payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes)));
+    } catch { payload = null; }
+    finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+  }
+  return normalizeWebIqError(payload, response.status, secret);
+}
 
 export interface WebIqTransportOptions {
   readonly fetch?: typeof globalThis.fetch;
@@ -125,10 +160,11 @@ export class WebIqTransport {
     }
     if (!response.ok || response.redirected || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')
       || Number(response.headers.get('content-length')) > MAX_BYTES) {
-      process.stderr.write(`${JSON.stringify({ kind: 'webiq_response_rejected', status: response.status,
-        redirected: response.redirected, jsonContentType: /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '') })}\n`);
-      await response.body?.cancel();
-      throw new GatewayError('PROVIDER_FAILURE');
+      const details = response.status >= 400 && response.status <= 599 && !response.redirected ? await readErrorDiagnostic(response, reviewed.apiKey) : null;
+      process.stderr.write(`${JSON.stringify({ kind: 'webiq_response_rejected', observedAt: new Date().toISOString(), status: response.status,
+        redirected: response.redirected, jsonContentType: /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? ''), details })}\n`);
+      if (!details) await response.body?.cancel();
+      throw new GatewayError(response.status === 400 ? 'WEB_IQ_BAD_REQUEST' : 'PROVIDER_FAILURE', undefined, details);
     }
     const reader = response.body?.getReader();
     if (!reader) throw new GatewayError('PROVIDER_FAILURE');

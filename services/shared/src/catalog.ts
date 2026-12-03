@@ -2,6 +2,7 @@ import { ClaimReviewSchema, RouteCapabilitySchema, ScenarioSchema } from './sche
 import type { RequestInput, RouteId } from './schemas.ts';
 
 export const AS_OF = '2026-12-01';
+const DEFAULT_REGULATOR_SITES = 'bis.org\neba.europa.eu';
 export const ROUTES = RouteCapabilitySchema.array().parse([
   { id: 'web-iq', name: 'Standalone Web IQ', layer: 'Search engine', expectedEngine: 'Web IQ', action: 'Search', claimStatus: 'draft-derived-unverified' },
   { id: 'foundry-direct', name: 'Foundry direct Web search', layer: 'Direct attachment', expectedEngine: 'Web IQ (draft claim)', action: 'Search', claimStatus: 'draft-derived-unverified' },
@@ -10,7 +11,7 @@ export const ROUTES = RouteCapabilitySchema.array().parse([
   { id: 'search-then-fetch', name: 'Search then fetch', layer: 'Two explicitly attributed stages', expectedEngine: 'Selected search route, then native managed harness', action: 'Search then fetch', claimStatus: 'draft-derived-unverified' },
 ]);
 export const SCENARIOS = ScenarioSchema.array().parse([
-  { id: 'fsi', number: '01', name: 'Banking / FSI regulator watch', sector: 'Banking / FSI', input: { routeId: 'web-iq', question: 'What changed in EU AI Act enforcement timelines for banks?', sourceMode: 'scope', scopeName: 'ApprovedRegulators', resultTypes: ['Web', 'News'] } },
+  { id: 'fsi', number: '01', name: 'Banking / FSI regulator watch', sector: 'Banking / FSI', input: { routeId: 'web-iq', question: 'What changed in EU AI Act enforcement timelines for banks?', sourceMode: 'sites', includeSites: DEFAULT_REGULATOR_SITES, resultTypes: ['Web'] } },
   { id: 'briefing', number: '02', name: 'IBM + Microsoft quarterly partner briefing', sector: 'GSI / Partner intelligence', input: { routeId: 'foundry-direct', question: 'IBM Microsoft partnership announcements this quarter' } },
   { id: 'migration', number: '03', name: 'Coding / migration source read', sector: 'Engineering / Delivery', input: { routeId: 'harness-web', question: 'Read this exact public documentation page. Separate source statements from recommendations and preserve missing dates as unknown.', url: 'https://learn.microsoft.com/azure/foundry/' } },
   { id: 'combined', number: '04', name: 'Search, then read primary sources', sector: 'Research / Delivery', input: { routeId: 'search-then-fetch', question: 'Microsoft Foundry SDK migration announcements', searchRouteId: 'foundry-direct' } },
@@ -39,6 +40,7 @@ export function getRoute(routeId: string) {
 
 export function defaultInput(routeId: RouteId, question = SCENARIOS[0].input.question): RequestInput {
   return { routeId, question, url: routeId === 'harness-web' ? SCENARIOS[2].input.url : '',
-    sourceMode: routeId === 'web-iq' ? 'scope' : 'none', scopeName: routeId === 'web-iq' ? 'ApprovedRegulators' : '',
-    resultTypes: routeId === 'web-iq' ? ['Web', 'News'] : [] };
+    sourceMode: routeId === 'web-iq' ? 'sites' : 'none', scopeName: '',
+    ...(routeId === 'web-iq' ? { includeSites: DEFAULT_REGULATOR_SITES } : {}),
+    resultTypes: routeId === 'web-iq' ? ['Web'] : [] };
 }

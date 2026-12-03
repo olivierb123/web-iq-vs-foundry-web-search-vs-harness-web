@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigurationReviewResponseSchema, GatewayHealthResponseSchema, LiveExecutionResponseSchema, ROUTES, buildPlan, defaultInput } from '@app/shared';
 import type { LiveExecutionResponse, RequestInput, RequestPreview } from '@app/shared';
-import { GATEWAY_HEALTH_MAX_AGE_MS, activateDraft, attachPreview, attachSourceReceipt, changeSourceMode, clearSourceReceipt, consentedExecution, createEditorState, createLiveConsent, currentPreview, editRequest, expireSourceSelection, liveBlockReason, selectSourceUrl, sourceSelectionBlockReason } from '../src/editorState';
+import { GATEWAY_HEALTH_MAX_AGE_MS, activateDraft, attachPreview, attachSourceReceipt, changeSourceMode, clearSourceReceipt, consentedExecution, createEditorState, createLiveConsent, currentPreview, editRequest, expireSourceSelection, liveBlockReason, scenarioRouteError, scenarioRouteIds, selectSourceUrl, sourceSelectionBlockReason } from '../src/editorState';
 import type { GatewayHealthCheck, GatewayReview } from '../src/editorState';
 import { clearGatewayHealth } from '../src/workbenchContext';
 
@@ -9,6 +9,27 @@ const scoped: RequestInput = { routeId: 'web-iq', question: 'Public banking ques
 const preview = { kind: 'request-preview' } as RequestPreview;
 
 describe('in-memory editor drafts', () => {
+  it('limits each demo scenario to meaningful routes and rejects stale incompatible selections', () => {
+    expect(scenarioRouteIds('fsi')).toEqual(['web-iq']);
+    expect(scenarioRouteIds('briefing')).toEqual(['foundry-direct', 'foundry-toolbox']);
+    expect(scenarioRouteIds('migration')).toEqual(['harness-web']);
+    expect(scenarioRouteIds('combined')).toEqual(['search-then-fetch']);
+    expect(scenarioRouteIds('unknown')).toEqual([]);
+    expect(scenarioRouteIds('toString')).toEqual([]);
+    expect(scenarioRouteError(createEditorState('fsi', defaultInput('web-iq')))).toBeNull();
+    expect(scenarioRouteError(createEditorState('fsi', defaultInput('search-then-fetch')))).toContain('supported by this scenario');
+    expect(scenarioRouteError(createEditorState('briefing', defaultInput('foundry-toolbox')))).toBeNull();
+    expect(scenarioRouteError(createEditorState('combined', { ...defaultInput('search-then-fetch'), searchRouteId: 'web-iq' }))).toContain('documentation workflow');
+    expect(scenarioRouteError(createEditorState('combined', { ...defaultInput('search-then-fetch'), searchRouteId: 'foundry-toolbox' }))).toBeNull();
+  });
+
+  it('leaves a newly selected saved Scope empty instead of inventing or submitting an example name', () => {
+    const state = changeSourceMode(createEditorState('fsi', defaultInput('web-iq')), 'scope');
+    expect(state.input.scopeName).toBe('');
+    expect(state.input.includeSites).toBe('');
+    expect(() => buildPlan(state.input)).toThrow(/existing saved Scope/);
+  });
+
   it('retains route drafts independently', () => {
     let state = editRequest(createEditorState('fsi', scoped), { question: 'Edited banking question' });
     state = activateDraft(state, { routeId: 'foundry-direct', question: 'Direct question', sourceMode: 'none' });
@@ -76,6 +97,61 @@ function syntheticEditor(routeId: RequestInput['routeId'] = 'foundry-direct') {
 }
 
 describe('SYNTHETIC exact consent and finite gateway guards', () => {
+  it('retains explicit manual readiness beyond the finite status timeout without extending the reviewed authority', () => {
+    const health = structuredClone(syntheticHealth);
+    health.response.manualTestingEnabled = true;
+    health.response.routes[1].approval = { reference: 'SYNTHETIC_manual', expiresAt: syntheticExpiry,
+      mode: 'manual', remainingAttempts: null, stopped: false, running: false };
+    const now = syntheticNow + GATEWAY_HEALTH_MAX_AGE_MS + 1;
+    expect(createLiveConsent(syntheticEditor(), health, syntheticReview, now)).not.toBeNull();
+    expect(createLiveConsent(syntheticEditor(), syntheticHealth, syntheticReview, now)).toBeNull();
+    expect(createLiveConsent(syntheticEditor(), health, syntheticReview, Date.parse(syntheticExpiry))).toBeNull();
+  });
+
+  it('explains an expired manual review before the generic disabled/stopped state', () => {
+    const health = structuredClone(syntheticHealth);
+    health.response.manualTestingEnabled = true;
+    health.response.liveEnabled = false;
+    health.response.status = 'degraded';
+    health.response.configurationStatus = 'unverified';
+    health.response.routes[1].review = null;
+    health.response.routes[1].approval = { reference: 'SYNTHETIC_manual', expiresAt: syntheticExpiry,
+      mode: 'manual', remainingAttempts: null, stopped: true, running: false };
+    const now = Date.parse(syntheticExpiry);
+    health.receivedAt = now;
+    expect(liveBlockReason(syntheticEditor(), health, null, now)).toBe('Configuration review expired. Review configuration again.');
+    expect(createLiveConsent(syntheticEditor(), health, null, now)).toBeNull();
+  });
+
+  it('accepts explicit uncapped manual authority without skipping consent, edits or the server opt-in', () => {
+    const health = structuredClone(syntheticHealth);
+    health.response.manualTestingEnabled = true;
+    health.response.routes[1].approval = { reference: 'SYNTHETIC_manual', expiresAt: syntheticExpiry,
+      mode: 'manual', remainingAttempts: null, stopped: false, running: false };
+    expect(GatewayHealthResponseSchema.safeParse(health.response).success).toBe(true);
+    const initial = syntheticEditor();
+    expect(liveBlockReason(initial, health, syntheticReview, syntheticNow)).toBeNull();
+    const consent = createLiveConsent(initial, health, syntheticReview, syntheticNow);
+    expect(consent?.value.approvalRef).toBe('SYNTHETIC_manual');
+    expect(consentedExecution({ ...initial, consent }, health, syntheticReview, syntheticNow)).toBeNull();
+    const editor = { ...initial, consent: consent && { ...consent, checked: true } };
+    expect(consentedExecution(editor, health, syntheticReview, syntheticNow)).toEqual(consent?.value);
+    expect(consentedExecution(editRequest(editor, { question: 'SYNTHETIC changed manual request' }), health, syntheticReview, syntheticNow)).toBeNull();
+    delete health.response.manualTestingEnabled;
+    expect(liveBlockReason(initial, health, syntheticReview, syntheticNow)).toBe('Manual testing is not enabled.');
+    expect(GatewayHealthResponseSchema.safeParse(health.response).success).toBe(false);
+  });
+
+  it.each(['stopped', 'busy', 'expired'] as const)('blocks %s manual authority without treating it as a finite counter', variant => {
+    const health = structuredClone(syntheticHealth);
+    health.response.manualTestingEnabled = true;
+    const approval = { reference: 'SYNTHETIC_manual', expiresAt: syntheticExpiry, mode: 'manual' as const,
+      remainingAttempts: null, stopped: variant === 'stopped', running: variant === 'busy' };
+    if (variant === 'expired') approval.expiresAt = '2026-12-01T10:00:00Z';
+    health.response.routes[1].approval = approval;
+    expect(createLiveConsent(syntheticEditor(), health, syntheticReview, syntheticNow)).toBeNull();
+  });
+
   it('retains a valid review across health refresh without accepting stale health or a changed server review', () => {
     const now = syntheticNow + GATEWAY_HEALTH_MAX_AGE_MS;
     const gateway = clearGatewayHealth({ health: syntheticHealth, review: syntheticReview, pending: null, message: null }, now);

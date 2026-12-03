@@ -2,12 +2,13 @@ import { request as localRequest } from 'node:http';
 import type { IncomingHttpHeaders, OutgoingHttpHeaders, Server } from 'node:http';
 import { Server as SocketServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildPlan, GatewayErrorResponseSchema, GatewayHealthResponseSchema, RequestInputSchema } from '@app/shared';
+import { buildPlan, DemoRunRequestSchema, GatewayErrorResponseSchema, GatewayHealthResponseSchema, RequestInputSchema } from '@app/shared';
 import type { LiveExecutionRequest } from '@app/shared';
 import { createGatewayServer, MAX_BODY_BYTES, startGateway } from '../src/server.ts';
 import { parseCliOptions, parseCliPort, runCli } from '../src/cli.ts';
 import * as operatorConfig from '../src/operatorConfig.ts';
 import { createRealGatewayController } from '../src/realExecutionGate.ts';
+import { createDemoApi } from '../src/demoApi.ts';
 import { syntheticOperatorConfig, syntheticTransportFixture } from './syntheticFoundry.ts';
 import { createSyntheticTestController } from '../src/executionGate.ts';
 import type { SyntheticConfigurationIdentity, SyntheticExecutionContext, SyntheticProviderAdapter } from '../src/executionGate.ts';
@@ -101,6 +102,32 @@ afterEach(() => {
 });
 
 describe('local-only default HTTP composition', () => {
+  it('serves the thin API with exact consent and origin checks but no gateway handshake', async () => {
+    const runtime = syntheticTransportFixture();
+    const demo = createDemoApi({ ...syntheticOperatorConfig(), manualTestingEnabled: true }, runtime.options);
+    const request = RequestInputSchema.parse({ routeId: 'foundry-direct', question: 'SYNTHETIC thin HTTP request' });
+    const payload = DemoRunRequestSchema.parse({ request, consent: { confirmed: true, exactRequest: request, outboundStages: ['search'] } });
+    await withLoopbackServer(async port => {
+      const status = await callLocal(port, { path: '/api/status' });
+      expect(status.status).toBe(200);
+      expect(status.body).toMatchObject({ ready: true });
+      expect(runtime.fetchTransport).not.toHaveBeenCalled();
+      const missing = await callLocal(port, { path: '/api/run', method: 'POST', body: JSON.stringify({ request }) });
+      expect(missing.status).toBe(403);
+      expect(runtime.fetchTransport).not.toHaveBeenCalled();
+      const result = await callLocal(port, { path: '/api/run', method: 'POST', body: JSON.stringify(payload) });
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ executionRecord: { routeId: 'foundry-direct', status: 'completed', request } });
+      expect(result.headers['cache-control']).toBe('no-store');
+      const calls = runtime.fetchTransport.mock.calls.length;
+      expect((await callLocal(port, { path: '/api/run', method: 'POST', body: JSON.stringify(payload),
+        headers: { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example', 'Content-Type': 'application/json' } })).status).toBe(403);
+      expect((await callLocal(port, { path: '/api/run?approvalRef=FORGED', method: 'POST', body: JSON.stringify(payload) })).status).toBe(404);
+      expect((await callLocal(port, { path: '/api/run' })).status).toBe(405);
+      expect(runtime.fetchTransport).toHaveBeenCalledTimes(calls);
+    }, demo.controller);
+  });
+
   it('serves registered completed evidence only through a fixed GET without accepting IDs or POSTs', async () => {
     const fixture = syntheticHttpFixture();
     const result = { executionRecord: { kind: 'actual-provider-evidence' as const, id: 'SYNTHETIC_RECOVERED',

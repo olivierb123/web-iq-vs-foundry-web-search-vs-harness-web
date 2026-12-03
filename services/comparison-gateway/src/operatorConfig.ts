@@ -27,6 +27,7 @@ const agentPin = <Name extends string>(name: Name) => schema.object({
 const operatorConfigSchema = schema.object({
   schemaVersion: schema.literal(1), revision: GatewayReferenceSchema,
   operatorExecutionEnabled: schema.boolean().default(false),
+  manualTestingEnabled: schema.boolean().default(false),
   combinedSearchRoute: schema.enum(['foundry-direct', 'foundry-toolbox']).default('foundry-direct'),
   subscriptionId: schema.literal(APPROVED_SUBSCRIPTION), tenantId: schema.literal(APPROVED_TENANT),
   callerObjectId: schema.literal(APPROVED_CALLER), region: schema.literal('westus3'),

@@ -9,12 +9,14 @@ import type { ReactNode } from 'react';
 import { ExecutionRecordSchema, GatewayHealthResponseSchema, LiveExecutionResponseSchema, ROUTES } from '@app/shared';
 import { DataState } from '../src/components/DataState';
 import { DraftDocument } from '../src/components/DraftDocument';
-import { LiveConsentDetails } from '../src/components/GatewayControls';
+import { GatewayControls, LiveConsentDetails, SourceSelection } from '../src/components/GatewayControls';
+import { DemoConsentDetails } from '../src/components/RunControls';
 import { api } from '../src/api';
-import { attachPreview, attachSourceReceipt, createEditorState, createLiveConsent, editRequest, executionNotice, expireSourceSelection, selectSourceUrl } from '../src/editorState';
+import { attachPreview, attachSourceReceipt, clearSourceReceipt, createDemoRequest, createEditorState, createLiveConsent, editRequest, executionNotice, expireSourceSelection, selectSourceUrl } from '../src/editorState';
 import type { GatewayHealthCheck, GatewayReview } from '../src/editorState';
 import { fieldErrors, requestErrors } from '../src/validation';
-import { runGatewayAction, upsertExecution } from '../src/workbenchContext';
+import { theme } from '../src/theme';
+import { comparisonAfterExecution, prepareManualGateway, runGatewayAction, upsertExecution } from '../src/workbenchContext';
 
 function ContextOverrides({ values, children }: { values: Partial<WorkbenchContextValue>; children: ReactNode }) {
   const context = useWorkbench();
@@ -25,7 +27,71 @@ function renderPage(path: string, values: Partial<WorkbenchContextValue> = {}) {
   return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}><WorkbenchProvider><ContextOverrides values={values}><App /></ContextOverrides></WorkbenchProvider></MemoryRouter>);
 }
 
+function renderLegacyControls(values: Partial<WorkbenchContextValue>) {
+  return renderToStaticMarkup(<MemoryRouter><WorkbenchProvider><ContextOverrides values={values}><SourceSelection /><GatewayControls /></ContextOverrides></WorkbenchProvider></MemoryRouter>);
+}
+
 describe('content and fixture boundaries', () => {
+  it('combines compact request configuration and inline evidence without page navigation', () => {
+    for (const path of ['/', '/evidence']) {
+      const html = renderPage(path);
+      expect(html).toContain('workbench-layout');
+      expect(html).toContain('Request configuration');
+      expect(html).toContain('aria-labelledby="evidence-heading"');
+      expect(html).toContain('No results yet');
+      expect(html).not.toContain('Primary pages');
+      expect(html).not.toContain('app-nav');
+      expect(html).toContain('<details class="source-options section-divider">');
+    }
+  });
+
+  it('selects the latest returned records for inline comparison without duplicating an updated record', () => {
+    const first = comparisonAfterExecution({ left: '', right: '' }, 'SYNTHETIC_first');
+    expect(first).toEqual({ left: 'SYNTHETIC_first', right: '' });
+    const second = comparisonAfterExecution(first, 'SYNTHETIC_second');
+    expect(second).toEqual({ left: 'SYNTHETIC_first', right: 'SYNTHETIC_second' });
+    const third = comparisonAfterExecution(second, 'SYNTHETIC_third');
+    expect(third).toEqual({ left: 'SYNTHETIC_second', right: 'SYNTHETIC_third' });
+    expect(comparisonAfterExecution(third, 'SYNTHETIC_third')).toBe(third);
+  });
+
+  it('disables Run for stale scenario-route pairings while keeping each curated preset runnable', () => {
+    const stale = createEditorState('fsi', api.createInput('search-then-fetch'));
+    const html = renderPage('/', { editor: stale });
+    const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+    expect(buttons.find(button => button[2].includes('Run search stage'))?.[1]).toContain('disabled');
+    expect(html).toContain('Choose a route supported by this scenario.');
+    for (const scenario of api.getCatalog().scenarios) {
+      const preset = renderPage('/', { editor: createEditorState(scenario.id, scenario.input) });
+      const run = [...preset.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].find(button => /Run live|Run search stage/.test(button[2]));
+      expect(run).toBeDefined();
+      expect(run?.[1]).not.toContain('disabled');
+    }
+  });
+
+  it('renders only the two streamlined views and puts Run inside the request header without local or preview/status blocks', () => {
+    const html = renderPage('/');
+    expect(html).not.toContain('Source Guide');
+    expect(html).not.toContain('Blog Draft');
+    expect(html).not.toMatch(/\blocal\b/i);
+    expect(html).not.toContain('Source policy status');
+    expect(html).not.toContain('Normalized local request');
+    expect(html).not.toContain('Inspect request</button>');
+    expect(html.indexOf('<form')).toBeLessThan(html.indexOf('Run live'));
+    expect(html.indexOf('Run live')).toBeLessThan(html.indexOf('</form>'));
+    expect(html.indexOf('Run live')).toBeLessThan(html.indexOf('Public query'));
+    expect(html).toContain('request-config-header');
+    expect(html).toContain('Scope');
+  });
+
+  it('uses the shared dark workbench palette for surfaces, text and primary actions', () => {
+    expect(theme.colorNeutralBackground1).toBe('#1D2220');
+    expect(theme.colorNeutralBackground2).toBe('#141716');
+    expect(theme.colorNeutralForeground1).toBe('#EEF2EF');
+    expect(theme.colorBrandBackground).toBe('#7DD9B2');
+    expect(theme.colorNeutralForegroundOnBrand).toBe('#112B20');
+  });
+
   it('renders Markdown structure without raw HTML, executable links or remote images', () => {
     const html = renderToStaticMarkup(<DraftDocument markdown={'# Original heading\n\n<script>alert(1)</script>\n\n[unsafe](javascript:alert%281%29)\n\n![external](https://example.com/image.png)\n\n```python\nprint("article only")\n```\n\n| A | B |\n|---|---|\n| one | two |'} />);
     expect(html).toContain('<h1>Original heading</h1>');
@@ -52,20 +118,24 @@ describe('content and fixture boundaries', () => {
     expect(fieldErrors({ issues: [{ path: ['question'], message: 'Enter a public query.' }] })).toEqual({ question: 'Enter a public query.' });
   });
 
-  it('renders the approved initial request without network calls or live controls', () => {
+  it('renders the educational request and consent-only Run control without network calls or gateway management', () => {
     const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network forbidden'));
     try {
       const html = renderToStaticMarkup(<MemoryRouter><WorkbenchProvider><App /></WorkbenchProvider></MemoryRouter>);
       expect(html).toContain('Web Grounding Workbench');
       expect(html).toContain('Banking / FSI regulator watch');
-      expect(html).toContain('ApprovedRegulators');
+      expect(html).toContain('bis.org');
+      expect(html).toContain('eba.europa.eu');
+      expect(html).not.toContain('ApprovedRegulators');
       expect(html).toContain('What changed in EU AI Act enforcement timelines for banks?');
-      expect(html).toContain('Normalized local request');
-      expect(html).toContain('failOnMissingScope: true');
-      expect(html).toContain('Check gateway');
-      expect(html).toContain('Not checked');
-      expect(html).toMatch(/<button[^>]*disabled[^>]*>.*?Review configuration/s);
-      expect(html).toMatch(/<button[^>]*disabled[^>]*>.*?Run live/s);
+      expect(html).not.toContain('Normalized local request');
+      expect(html).toContain('Include sites');
+      expect(html).toContain('Run request');
+      expect(html).not.toContain('Check gateway');
+      expect(html).not.toContain('Local gateway');
+      expect(html).not.toContain('Review configuration');
+      const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+      expect(buttons.find(button => button[2].includes('Run live'))?.[1]).not.toContain('disabled');
       expect(html).not.toContain('actual-provider-evidence');
       expect(api.listExecutions()).toEqual([]);
       expect(network).not.toHaveBeenCalled();
@@ -76,22 +146,25 @@ describe('content and fixture boundaries', () => {
 
   it('maps unsafe URLs and incompatible source modes to field errors using the shared builder', () => {
     expect(requestErrors({ ...api.createInput('harness-web'), url: 'http://127.0.0.1/' })).toHaveProperty('url');
-    expect(requestErrors({ ...api.createInput('web-iq'), includeSites: 'learn.microsoft.com' })).toHaveProperty('sourceMode');
-    expect(requestErrors({ ...api.createInput('web-iq'), scopeName: '' })).toHaveProperty('scopeName');
+    expect(requestErrors({ ...api.createInput('web-iq'), sourceMode: 'scope', scopeName: 'SYNTHETIC_Scope' })).toHaveProperty('sourceMode');
+    expect(requestErrors({ ...api.createInput('web-iq'), sourceMode: 'scope', includeSites: '', scopeName: '' })).toHaveProperty('scopeName');
     expect(requestErrors({ ...api.createInput('web-iq'), sourceMode: 'sites', scopeName: '', includeSites: 'http://localhost/' })).toHaveProperty('includeSites');
     expect(requestErrors({ ...api.createInput('foundry-direct'), scopeName: 'WrongRoute' })).toHaveProperty('routeId');
   });
 
-  it('renders all routes and forced local-content states without network or fabricated executions', () => {
+  it('renders the unified view and its legacy URL with example-content states without network or fabricated executions', () => {
     const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network forbidden'));
     try {
-      for (const path of ['/', '/evidence', '/guide', '/draft']) {
+      for (const path of ['/', '/evidence']) {
         for (const fixture of ['data', 'loading', 'error', 'empty'] as const) {
           const html = renderPage(path, { fixture });
-          expect(html).toContain('Primary pages');
+          expect(html).toContain('Web Grounding Workbench');
+          expect(html).toContain('aria-labelledby="evidence-heading"');
+          expect(html).not.toContain('Primary pages');
           expect(html).not.toContain('actual-provider-evidence');
           expect(html).not.toContain('<img');
           if (fixture !== 'data') expect(html).toContain('SYNTHETIC UI FIXTURE');
+          expect(html).not.toMatch(/\blocal\b/i);
         }
       }
       expect(api.listExecutions()).toEqual([]);
@@ -101,49 +174,50 @@ describe('content and fixture boundaries', () => {
     }
   });
 
-  it('keeps both actual-evidence slots empty for every tab and synthetic state', () => {
+  it('keeps the compact evidence area empty for every tab and synthetic state', () => {
     for (const evidenceTab of ['results', 'citations', 'events'] as const) {
       for (const fixture of ['data', 'loading', 'error', 'empty'] as const) {
         const html = renderPage('/evidence', { evidenceTab, fixture });
-        expect(html).toContain('Side A actual evidence');
-        expect(html).toContain('Side B actual evidence');
-        expect(html.match(/<h3>No execution selected<\/h3>/g)).toHaveLength(2);
-        expect(html).toContain('Unknown / Unknown');
+        expect(html).toContain('aria-labelledby="evidence-heading"');
+        expect(html).not.toContain('Side A actual evidence');
+        expect(html).not.toContain('Side B actual evidence');
+        expect(html.match(/<h3>No results yet<\/h3>/g)).toHaveLength(1);
+        expect(html).not.toContain('actual-provider-evidence');
         expect(html).toContain(`aria-labelledby="evidence-${evidenceTab}-tab"`);
       }
     }
   });
 
-  it('includes all catalog fits, scenario names, disputed limits and draft-only boundaries in the guide', () => {
-    const html = renderPage('/guide');
-    for (const route of api.getCatalog().routes) expect(html).toContain(route.name);
-    for (const scenario of api.getCatalog().scenarios) expect(html).toContain(scenario.name);
-    expect(html).toContain('250 includeSites and 250 excludeSites');
-    expect(html).toContain('10,000-selectors-total versus 10,000-of-each');
-    expect(html).toContain('unresolved');
-    expect(html).toContain('Bing Custom Search');
-    expect(html).toContain('Zero Query Logging');
-    expect(html).toContain('microsoft_copilot_preview');
-    expect(html).toContain('Verification date: Unknown');
+  it('does not expose the removed guide or draft pages through their former routes', () => {
+    for (const path of ['/guide', '/draft']) {
+      const html = renderPage(path);
+      expect(html).toContain('Page not found');
+      expect(html).not.toContain('Source Guide');
+      expect(html).not.toContain('Blog Draft');
+      expect(html).not.toContain('aria-label="Draft format"');
+      expect(html).not.toContain('Search, Wrap, Fetch: Web IQ vs. Foundry Web Search');
+    }
   });
 
-  it('renders the complete original draft through its final reference note without executing article code', () => {
-    const html = renderPage('/draft');
-    expect(html).toContain('Complete original Markdown draft');
+  it('preserves the original draft and safe article renderer without restoring a draft page', () => {
+    const markdown = api.getDraft();
+    const html = renderToStaticMarkup(<DraftDocument markdown={markdown} />);
     expect(html).toContain('Search, Wrap, Fetch: Web IQ vs. Foundry Web Search');
     expect(html).toContain('language-python');
     expect(html).toContain('Comparison at a glance');
     expect(html).toContain('Preview APIs (Copilot harness, egress policies) may change');
-    expect(html).toContain('Original Markdown');
+    expect(markdown).toContain('Preview APIs (Copilot harness, egress policies) may change');
     expect(html).not.toContain('<script');
   });
 
-  it('does not render a previous request preview after an edit', () => {
+  it('renders an edited request without restoring a previous preview panel', () => {
     const scenario = api.getCatalog().scenarios[0];
     const inspected = attachPreview(createEditorState(scenario.id, scenario.input), api.buildPreview(scenario.input));
     const editor = editRequest(inspected, { question: 'Changed public query' });
     const html = renderPage('/', { editor });
-    expect(html).toContain('Request preview is not current');
+    expect(html).toContain('Changed public query');
+    expect(html).toContain('Run live');
+    expect(html).not.toContain('Request preview is not current');
     expect(html).not.toContain('aria-label="Normalized local request"');
     expect(html).not.toContain(scenario.input.question);
   });
@@ -154,7 +228,7 @@ describe('content and fixture boundaries', () => {
     expect(html).toContain('Known public URL');
     expect(html).toContain('aria-invalid="true"');
     expect(html).toContain('Only public DNS hostnames are supported');
-    expect(html).toContain('Local request is invalid.');
+    expect(html).toContain('Check the request.');
     expect(html).not.toContain('aria-label="Normalized local request"');
   });
 
@@ -163,26 +237,29 @@ describe('content and fixture boundaries', () => {
       const input = api.createInput(route.id);
       const editor = attachPreview(createEditorState('fsi', input), api.buildPreview(input));
       const html = renderPage('/', { editor });
-      expect(html).toContain('aria-label="Normalized local request"');
+      expect(html).not.toContain('aria-label="Normalized local request"');
       if (route.id === 'web-iq') expect(html).toContain('Source mode');
       else expect(html).not.toContain('Source mode');
       if (route.id === 'harness-web') expect(html).toContain('Known public URL');
       else expect(html).not.toContain('Known public URL');
       if (route.id === 'search-then-fetch') {
         expect(html).toContain('Search-stage route');
-        expect(html).toContain('awaiting-source-selection');
+        expect(html).not.toContain('Returned sources: Unknown / unavailable.');
+        expect(html).toContain('Run search stage');
       }
     }
   });
 
-  it('keeps normalized source-policy inspection distinct from the request tab', () => {
+  it('keeps editable source controls without restoring the previous preview tabs', () => {
     const scenario = api.getCatalog().scenarios[0];
     const editor = attachPreview(createEditorState(scenario.id, scenario.input), api.buildPreview(scenario.input));
     const html = renderPage('/', { editor, requestTab: 'source-policy' });
-    expect(html).toContain('aria-label="Normalized source policy"');
+    expect(html).not.toContain('aria-label="Normalized source policy"');
     expect(html).not.toContain('aria-label="Normalized local request"');
-    expect(html).toContain('exclusion-wins');
-    expect(html).toContain('aria-labelledby="source-policy-tab"');
+    expect(html).not.toContain('aria-label="Request detail sections"');
+    expect(html).not.toContain('Source policy status');
+    expect(html).toContain('Source mode');
+    expect(html).toContain('Include sites');
   });
 
   it('retains only decoded actual responses and upserts records without treating previews as results', () => {
@@ -215,7 +292,7 @@ describe('content and fixture boundaries', () => {
     expect(failure).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps offline inspection available for SYNTHETIC disabled and unavailable gateway states without polling', () => {
+  it('keeps request editing and consent available for SYNTHETIC disabled and unavailable gateway states without polling', () => {
     const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('SYNTHETIC network forbidden'));
     try {
       const health = GatewayHealthResponseSchema.parse({ status: 'healthy', liveEnabled: false, configurationStatus: 'unconfigured', providersProbed: false,
@@ -227,19 +304,16 @@ describe('content and fixture boundaries', () => {
       ]) {
         const html = renderPage('/', { gateway });
         const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
-        expect(buttons.find(button => button[2].includes('Run live'))?.[1]).toContain('disabled');
-        expect(buttons.find(button => button[2].includes('Review configuration'))?.[1]).toContain('disabled');
-        expect(buttons.find(button => button[2].includes('Inspect request'))?.[1]).not.toContain('disabled');
-        expect(html).toContain('Normalized local request');
-        expect(html).toContain('ApprovedRegulators');
+        expect(buttons.find(button => button[2].includes('Run live'))?.[1]).not.toContain('disabled');
+        expect(html).not.toContain('Review configuration</button>');
+        expect(html).not.toContain('Inspect request');
+        expect(html).not.toContain('Normalized local request');
+        expect(html).toContain('Public query');
+        expect(html).toContain('bis.org');
+        expect(html).not.toContain('ApprovedRegulators');
         expect(html).not.toContain('actual-provider-evidence');
-        if (gateway.health) {
-          expect(html).toContain('unconfigured');
-          expect(html).toContain('0 / No finite approval');
-        } else {
-          expect(html).toContain('Gateway unavailable.');
-          expect(html).toContain('Check required');
-        }
+        expect(html).toContain('Run request');
+        expect(html).not.toContain('No finite approval');
       }
       expect(network).not.toHaveBeenCalled();
     } finally {
@@ -266,6 +340,9 @@ describe('content and fixture boundaries', () => {
       if (evidenceTab === 'citations') expect(html).toContain('SYNTHETIC returned citation');
       if (evidenceTab === 'events') expect(html).toContain('SYNTHETIC returned event');
       expect(html).toContain('Unknown / 0');
+      expect(html).toContain('<summary>Request details</summary>');
+      expect(html).not.toContain('Record status');
+      expect(html).not.toContain('configuration reference');
     }
     const legacyRecord = { ...left };
     delete legacyRecord.request;
@@ -306,13 +383,129 @@ function checkboxInputs(html: string): string[] {
 }
 
 describe('SYNTHETIC staged source-selection rendering', () => {
+  it('marks a completed fetch as finished and offers a new search rather than replaying a consumed source receipt', () => {
+    const view = syntheticCombinedView();
+    let editor = attachSourceReceipt(view.editor, view.response);
+    const url = view.response.executionRecord.candidateSet!.candidates[0].url;
+    editor = selectSourceUrl(editor, url, true, view.now);
+    const fetched = ExecutionRecordSchema.parse({ ...view.response.executionRecord, stage: 'fetch',
+      request: editor.input, candidateSet: undefined });
+    editor = { ...clearSourceReceipt(editor), sourceReceipt: fetched };
+    expect(editor.input.selectedUrls).toEqual([]);
+    expect(editor.input.sourceSetRef).toBeUndefined();
+    const html = renderPage('/', { editor, gateway: view.gateway });
+    expect(html).toContain('Workflow completed');
+    expect(html).toContain('Selected sources read');
+    expect(html).toContain(url);
+    expect(html).toContain('Run search stage');
+    expect(html).not.toContain('Read selected sources</button>');
+    expect(checkboxInputs(html)).toHaveLength(0);
+  });
+
+  it('builds the thin request and unchecked send popup locally with no gateway references or network calls', () => {
+    const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('SYNTHETIC forbidden network'));
+    try {
+      const payload = createDemoRequest(api.createInput('foundry-direct', 'SYNTHETIC exact thin request'));
+      expect(Object.keys(payload)).toEqual(['request', 'consent']);
+      const html = renderToStaticMarkup(<DemoConsentDetails payload={payload} checked={false} onCheckedChange={() => undefined} />);
+      expect(html).toContain('SYNTHETIC exact thin request');
+      expect(html).toContain('Outbound stages: search');
+      expect(html).toContain('I consent to sending this exact request.');
+      expect(html).not.toContain('Configuration review');
+      expect(html).not.toContain('approvalRef');
+      expect(checkboxInputs(html)[0]).not.toContain('checked=""');
+      expect(network).not.toHaveBeenCalled();
+    } finally { network.mockRestore(); }
+  });
+
+  it('prepares manual readiness automatically without execution and reuses a current review across combined stages', async () => {
+    const view = syntheticCombinedView();
+    const ready = GatewayHealthResponseSchema.parse({ ...view.health.response, manualTestingEnabled: true,
+      routes: view.health.response.routes.map(route => ({ ...route, approval: { ...route.approval,
+        mode: 'manual', remainingAttempts: null } })),
+    });
+    const unreviewed = GatewayHealthResponseSchema.parse({ ...ready, liveEnabled: false, configurationStatus: 'unverified',
+      routes: ready.routes.map(route => ({ ...route, review: null, approval: null })),
+    });
+    const client = { getGatewayHealth: vi.fn().mockResolvedValueOnce(unreviewed).mockResolvedValue(ready),
+      reviewConfiguration: vi.fn().mockResolvedValue(view.review.response), executeLive: vi.fn() };
+    const prepared = await prepareManualGateway(client, 'search-then-fetch', null);
+    expect(prepared.health.response).toEqual(ready);
+    expect(client.reviewConfiguration).toHaveBeenCalledExactlyOnceWith({ route: 'search-then-fetch', configurationRef: 'SYNTHETIC_config' });
+    await prepareManualGateway(client, 'search-then-fetch', prepared.review);
+    expect(client.reviewConfiguration).toHaveBeenCalledTimes(1);
+    expect(client.executeLive).not.toHaveBeenCalled();
+  });
+
+  it('does not prepare a disabled, unconfigured or invalid manual route and never dispatches inference', async () => {
+    const view = syntheticCombinedView();
+    const client = { getGatewayHealth: vi.fn().mockResolvedValue(view.health.response), reviewConfiguration: vi.fn(), executeLive: vi.fn() };
+    await expect(prepareManualGateway(client, 'search-then-fetch', null)).rejects.toMatchObject({ code: 'LIVE_DISABLED' });
+    client.getGatewayHealth.mockResolvedValue({ ...view.health.response, manualTestingEnabled: true, status: 'degraded' });
+    await expect(prepareManualGateway(client, 'search-then-fetch', null)).rejects.toThrow('Gateway is paused by the operator.');
+    client.getGatewayHealth.mockResolvedValue({ ...view.health.response, manualTestingEnabled: true,
+      routes: view.health.response.routes.map(route => ({ ...route, configurationRef: null })) });
+    await expect(prepareManualGateway(client, 'search-then-fetch', null)).rejects.toMatchObject({ code: 'GATEWAY_UNAVAILABLE' });
+    expect(client.reviewConfiguration).not.toHaveBeenCalled();
+    client.getGatewayHealth.mockResolvedValue({ ...view.health.response, manualTestingEnabled: true });
+    client.reviewConfiguration.mockResolvedValue({ ...view.review.response, matches: false, review: null });
+    await expect(prepareManualGateway(client, 'search-then-fetch', null)).rejects.toMatchObject({ code: 'CONFIGURATION_UNVERIFIED' });
+    expect(client.executeLive).not.toHaveBeenCalled();
+  });
+
+  it('renders explicitly uncapped manual testing and cost consent without automatic requests', () => {
+    const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('SYNTHETIC network forbidden'));
+    try {
+      const view = syntheticCombinedView();
+      view.health.response = GatewayHealthResponseSchema.parse({ ...view.health.response, manualTestingEnabled: true,
+        routes: view.health.response.routes.map(route => ({ ...route, approval: { ...route.approval,
+          mode: 'manual', remainingAttempts: null } })),
+      });
+      const html = renderLegacyControls({ editor: view.editor, gateway: view.gateway });
+      expect(html).toContain('Ready');
+      expect(html).toContain('Uncapped manual requests.');
+      expect(html).not.toContain('Live execution Off');
+      expect(html).toContain('Provider charges apply.');
+      expect(html).not.toContain('No finite approval');
+      expect(html).not.toContain('Review configuration</button>');
+      expect(html).not.toContain('Review expiry:');
+      expect(html).not.toContain('Remaining attempts');
+      const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+      expect(buttons.find(button => button[2].includes('Run search stage'))?.[1]).not.toContain('disabled');
+      const consent = createLiveConsent(view.editor, view.health, view.review, view.now);
+      if (!consent) throw new Error('SYNTHETIC manual consent missing');
+      const consentHtml = renderToStaticMarkup(<LiveConsentDetails consent={consent} manualTesting onCheckedChange={() => undefined} />);
+      expect(consentHtml).toContain('Uncapped request. Provider charges apply.');
+      expect(consentHtml).not.toContain('Configuration review:');
+      expect(checkboxInputs(consentHtml)[0]).not.toContain('checked=""');
+      view.health.response.liveEnabled = false;
+      view.health.response.status = 'healthy';
+      for (const route of view.health.response.routes) {
+        route.review = null;
+        if (route.approval) {
+          route.approval.expiresAt = new Date(view.now - 1).toISOString();
+          route.approval.stopped = true;
+        }
+      }
+      const expiredHtml = renderLegacyControls({ editor: view.editor, gateway: { ...view.gateway, review: null } });
+      expect(expiredHtml).toContain('Ready');
+      expect(expiredHtml).not.toContain('Review expired');
+      const expiredButtons = [...expiredHtml.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+      expect(expiredButtons.find(button => button[2].includes('Run search stage'))?.[1]).not.toContain('disabled');
+      expect(expiredHtml).not.toContain('>Stopped<');
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      network.mockRestore();
+    }
+  });
+
   it('offers only the search-stage action before any returned receipt and makes no automatic calls', () => {
     const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('SYNTHETIC network forbidden'));
     try {
       const { editor, gateway } = syntheticCombinedView();
       const html = renderPage('/', { editor, gateway });
       expect(html).toContain('Run search stage');
-      expect(html).toContain('Returned sources: Unknown / unavailable.');
+      expect(html).not.toContain('Returned sources: Unknown / unavailable.');
       expect(html).not.toContain('Read selected sources');
       expect(checkboxInputs(html)).toHaveLength(0);
       const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
@@ -408,13 +601,13 @@ describe('SYNTHETIC staged source-selection rendering', () => {
       expect(html).toContain('receipt expired');
       expect(html).toContain('Source selection unavailable');
       expect(checkboxInputs(html).every(attributes => attributes.includes('disabled=""'))).toBe(true);
-      expect(html).toContain('Inspect request');
+      expect(html).toContain('Run search stage');
       const legacy = structuredClone(view.response);
       delete legacy.executionRecord.candidateSet;
       const unknownHtml = renderPage('/', { editor: attachSourceReceipt(view.editor, legacy) });
       expect(unknownHtml).toContain('Unknown / unavailable');
       expect(checkboxInputs(unknownHtml)).toHaveLength(0);
-      for (const scenario of api.getCatalog().scenarios) for (const path of ['/', '/evidence', '/guide', '/draft']) renderPage(path, { editor: createEditorState(scenario.id, scenario.input) });
+      for (const scenario of api.getCatalog().scenarios) for (const path of ['/', '/evidence']) renderPage(path, { editor: createEditorState(scenario.id, scenario.input) });
       expect(network).not.toHaveBeenCalled();
     } finally {
       network.mockRestore();

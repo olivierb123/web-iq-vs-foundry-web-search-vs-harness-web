@@ -44,7 +44,7 @@ describe('offline API boundary', () => {
   it('keeps unsafe URLs and incompatible source controls rejected', () => {
     expect(() => api.validatePublicUrl('http://127.0.0.1/')).toThrow();
     expect(() => api.buildPreview({ ...api.createInput('foundry-direct'), scopeName: 'WrongRoute' })).toThrow(/source controls/i);
-    expect(() => api.buildPreview({ ...api.createInput('web-iq'), includeSites: 'learn.microsoft.com' })).toThrow(/alternate modes/i);
+    expect(() => api.buildPreview({ ...api.createInput('web-iq'), sourceMode: 'scope', scopeName: 'SYNTHETIC_Scope' })).toThrow(/alternate modes/i);
     const preview = api.buildPreview(api.createInput('search-then-fetch'));
     expect(preview.outboundSteps[1].status).toBe('awaiting-source-selection');
     expect(preview.outboundSteps[1].request).toBeNull();

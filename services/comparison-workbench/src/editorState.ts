@@ -1,7 +1,26 @@
-import { LiveExecutionRequestSchema, LiveExecutionResponseSchema, RequestInputSchema, buildPlan, executionStages, validatePublicUrl } from '@app/shared';
-import type { ConfigurationReviewResponse, ExecutionRecord, GatewayHealthResponse, LiveExecutionRequest, LiveExecutionResponse, RequestInput, RequestPreview } from '@app/shared';
+import { DemoRunRequestSchema, LiveExecutionRequestSchema, LiveExecutionResponseSchema, RequestInputSchema, buildPlan, executionStages, validatePublicUrl } from '@app/shared';
+import type { ConfigurationReviewResponse, DemoRunRequest, ExecutionRecord, GatewayHealthResponse, LiveExecutionRequest, LiveExecutionResponse, RequestInput, RequestPreview, RouteId } from '@app/shared';
 
 export type SourceMode = NonNullable<RequestInput['sourceMode']>;
+
+const scenarioRoutes: Readonly<Record<string, readonly RouteId[]>> = {
+  fsi: ['web-iq'],
+  briefing: ['foundry-direct', 'foundry-toolbox'],
+  migration: ['harness-web'],
+  combined: ['search-then-fetch'],
+};
+
+export function scenarioRouteIds(scenarioId: string): readonly RouteId[] {
+  return Object.hasOwn(scenarioRoutes, scenarioId) ? scenarioRoutes[scenarioId] : [];
+}
+
+export function scenarioRouteError(state: Pick<EditorState, 'scenarioId' | 'input'>): string | null {
+  if (!scenarioRouteIds(state.scenarioId).includes(state.input.routeId)) return 'Choose a route supported by this scenario.';
+  if (state.input.routeId === 'search-then-fetch' && !['foundry-direct', 'foundry-toolbox'].includes(state.input.searchRouteId ?? 'foundry-direct')) {
+    return 'Choose Foundry direct or toolbox search for this documentation workflow.';
+  }
+  return null;
+}
 
 export const GATEWAY_HEALTH_MAX_AGE_MS = 60000;
 export const MAX_SELECTED_SOURCES = 5;
@@ -9,6 +28,16 @@ export const MAX_SELECTED_SOURCES = 5;
 export interface GatewayHealthCheck {
   response: GatewayHealthResponse;
   receivedAt: number;
+}
+
+export function gatewayHealthMaxAge(health: GatewayHealthCheck): number {
+  return health.response.manualTestingEnabled ? 15 * 60 * 1000 : GATEWAY_HEALTH_MAX_AGE_MS;
+}
+
+export function createDemoRequest(input: RequestInput): DemoRunRequest {
+  const request = RequestInputSchema.parse(input);
+  buildPlan(request);
+  return DemoRunRequestSchema.parse({ request, consent: { confirmed: true, exactRequest: request, outboundStages: executionStages(request) } });
 }
 
 export interface GatewayReview {
@@ -134,18 +163,22 @@ export function executionNotice(record: Readonly<ExecutionRecord>, now = Date.no
 }
 
 export function liveBlockReason(state: EditorState, health: GatewayHealthCheck | null, review: GatewayReview | null, now: number): string | null {
-  if (!health) return 'Check gateway to obtain current local status.';
-  if (!Number.isFinite(now) || !Number.isFinite(health.receivedAt) || now < health.receivedAt || now - health.receivedAt >= GATEWAY_HEALTH_MAX_AGE_MS) return 'Gateway status expired. Check gateway again.';
+  if (!health) return 'Check gateway to obtain current status.';
+  if (!Number.isFinite(now) || !Number.isFinite(health.receivedAt) || now < health.receivedAt || now - health.receivedAt >= gatewayHealthMaxAge(health)) return 'Gateway status expired. Check gateway again.';
+  const route = health.response.routes.find(candidate => candidate.routeId === state.input.routeId);
+  if (health.response.manualTestingEnabled && route?.approval?.remainingAttempts === null
+    && Date.parse(route.approval.expiresAt) <= now) return 'Configuration review expired. Review configuration again.';
   if (!health.response.liveEnabled) return 'Live execution is Off.';
   if (health.response.status !== 'healthy') return 'Gateway is degraded. Check gateway again.';
-  const route = health.response.routes.find(candidate => candidate.routeId === state.input.routeId);
   if (!route?.configurationRef) return 'Selected route is unconfigured.';
   if (!review || review.configurationRef !== route.configurationRef || review.response.route !== route.routeId || !review.response.matches || review.response.evidenceStatus !== 'reviewed' || !review.response.review) return 'Selected route requires a configuration review.';
   if (health.response.configurationStatus !== 'reviewed' || route.review?.reference !== review.response.review.reference || route.review.expiresAt !== review.response.review.expiresAt) return 'Check gateway again to match the reviewed configuration.';
   if (!Number.isFinite(Date.parse(review.response.review.expiresAt)) || Date.parse(review.response.review.expiresAt) <= now) return 'Configuration review expired.';
-  if (!route.approval || route.approval.remainingAttempts <= 0) return 'No finite attempts are available.';
-  if (!Number.isFinite(Date.parse(route.approval.expiresAt)) || Date.parse(route.approval.expiresAt) <= now) return 'Finite approval expired.';
-  if (route.approval.stopped) return 'Finite approval is stopped.';
+  if (!route.approval || (route.approval.remainingAttempts !== null && route.approval.remainingAttempts <= 0)) return 'No finite attempts are available.';
+  const manual = route.approval.remainingAttempts === null;
+  if (manual && (!('mode' in route.approval) || route.approval.mode !== 'manual' || !health.response.manualTestingEnabled)) return 'Manual testing is not enabled.';
+  if (!Number.isFinite(Date.parse(route.approval.expiresAt)) || Date.parse(route.approval.expiresAt) <= now) return manual ? 'Manual authority expired. Review configuration again.' : 'Finite approval expired.';
+  if (route.approval.stopped) return manual ? 'Manual testing is stopped. Operator resume required.' : 'Finite approval is stopped.';
   if (route.approval.running) return 'An execution is already in progress.';
   const preview = currentPreview(state);
   if (!preview || preview.routeId !== state.input.routeId) return 'Inspect the current request before live consent.';

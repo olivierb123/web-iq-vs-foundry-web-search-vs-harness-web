@@ -3,9 +3,9 @@ import { Badge, Button, Checkbox, Dialog, DialogActions, DialogBody, DialogConte
 import { CheckmarkCircleRegular, DismissRegular, DocumentRegular, PlugConnectedRegular, PlayRegular, SearchRegular, ShieldRegular } from '@fluentui/react-icons';
 import { api } from '../api';
 import { GatewayClientError } from '../api/gatewayClient';
-import { GATEWAY_HEALTH_MAX_AGE_MS, MAX_SELECTED_SOURCES, attachSourceReceipt, clearSourceReceipt, consentedExecution, createLiveConsent, executionNotice, expireSourceSelection, liveBlockReason, selectSourceUrl, sourceSelectionBlockReason } from '../editorState';
+import { MAX_SELECTED_SOURCES, attachPreview, attachSourceReceipt, clearSourceReceipt, consentedExecution, createLiveConsent, executionNotice, expireSourceSelection, gatewayHealthMaxAge, liveBlockReason, selectSourceUrl, sourceSelectionBlockReason } from '../editorState';
 import type { LiveConsent } from '../editorState';
-import { clearGatewayHealth, runGatewayAction, useWorkbench } from '../workbenchContext';
+import { clearGatewayHealth, prepareManualGateway, runGatewayAction, useWorkbench } from '../workbenchContext';
 import { JsonPreview } from './JsonPreview';
 import { SectionHeading } from './PageHeading';
 
@@ -30,6 +30,12 @@ export function SourceSelection() {
   }, [receipt, setEditor]);
 
   if (editor.input.routeId !== 'search-then-fetch') return null;
+
+  if (receipt?.stage === 'fetch' && receipt.status === 'completed') return <fieldset className="plain-fieldset content-stack source-selection" aria-describedby="source-selection-status">
+    <legend>Returned search sources</legend>
+    <p id="source-selection-status" role="status"><strong>Workflow completed</strong> / Selected sources read</p>
+    <ul className="source-candidate-list">{receipt.request?.selectedUrls.map(url => <li className="source-candidate-url" key={url}>{url}</li>)}</ul>
+  </fieldset>;
 
   return <fieldset className="plain-fieldset content-stack source-selection" aria-describedby="source-selection-status">
     <legend>Returned search sources</legend>
@@ -60,7 +66,7 @@ export function SourceSelection() {
   </fieldset>;
 }
 
-export function LiveConsentDetails({ consent, onCheckedChange }: { consent: LiveConsent; onCheckedChange: (checked: boolean) => void }) {
+export function LiveConsentDetails({ consent, onCheckedChange, manualTesting = false }: { consent: LiveConsent; onCheckedChange: (checked: boolean) => void; manualTesting?: boolean }) {
   return <>
     <p><strong>Outbound stages: {consent.value.consentEnvelope.outboundStages.join(', ')}</strong>. Exact stage consent required.</p>
     {consent.value.request.routeId === 'search-then-fetch' && consent.value.request.selectedUrls.length > 0 && <div className="content-stack compact-stack">
@@ -69,7 +75,7 @@ export function LiveConsentDetails({ consent, onCheckedChange }: { consent: Live
       <p className="muted">Source receipt: {consent.value.request.sourceSetRef ?? 'Unknown'}</p>
     </div>}
     <JsonPreview value={consent.value.request} label="Exact normalized request for consent" />
-    <p className="muted">Configuration review: {consent.value.consentEnvelope.configurationReviewRef} / Finite approval: {consent.value.approvalRef}</p>
+    <p className="muted">{manualTesting ? 'Uncapped request. Provider charges apply.' : <>Configuration review: {consent.value.consentEnvelope.configurationReviewRef} / Finite approval: {consent.value.approvalRef}</>}</p>
     <Checkbox label="I consent to this exact public request and the listed outbound stages." checked={consent.checked} onChange={(_event, data) => onCheckedChange(data.checked === true)} />
   </>;
 }
@@ -77,27 +83,49 @@ export function LiveConsentDetails({ consent, onCheckedChange }: { consent: Live
 export function GatewayControls() {
   const { editor, setEditor, gateway, setGateway, gatewayInFlightRef, recordExecution } = useWorkbench();
   const editorRef = useRef(editor);
+  const mountedRef = useRef(true);
   const [now, setNow] = useState(() => Date.now());
   const runButtonRef = useRef<HTMLButtonElement>(null);
   const health = gateway.health;
   const route = health?.response.routes.find(candidate => candidate.routeId === editor.input.routeId);
+  const manualMode = health?.response.manualTestingEnabled === true;
+  const manualApproval = route?.approval?.remainingAttempts === null;
   const review = gateway.review?.response.route === editor.input.routeId && gateway.review.configurationRef === route?.configurationRef ? gateway.review : null;
   const blockReason = liveBlockReason(editor, health, review, now);
   const consent = editor.consent?.revision === editor.revision ? editor.consent : null;
   const dialogOpen = Boolean(consent && !blockReason && !gateway.pending);
-  const fresh = health !== null && now >= health.receivedAt && now - health.receivedAt < GATEWAY_HEALTH_MAX_AGE_MS;
+  const fresh = health !== null && now >= health.receivedAt && now - health.receivedAt < gatewayHealthMaxAge(health);
   const combined = editor.input.routeId === 'search-then-fetch';
   const fetchStage = combined && Boolean(editor.input.selectedUrls?.length);
   const runLabel = combined ? fetchStage ? 'Read selected sources' : 'Run search stage' : 'Run live';
 
   useLayoutEffect(() => { editorRef.current = editor; }, [editor]);
 
-  useEffect(() => () => {
-    setEditor(previous => previous.consent ? { ...previous, consent: null } : previous);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setEditor(previous => previous.consent ? { ...previous, consent: null } : previous);
+    };
   }, [setEditor]);
 
   useEffect(() => {
-    if (!health) return;
+    void runGatewayAction(gatewayInFlightRef, async () => {
+      setGateway(previous => ({ ...previous, pending: 'health', message: null }));
+      try {
+        const response = await api.getGatewayHealth();
+        const receivedAt = Date.now();
+        if (mountedRef.current) setNow(receivedAt);
+        setGateway(previous => ({ ...previous, health: { response, receivedAt }, pending: null, message: null }));
+      } catch (error) {
+        setGateway(previous => ({ ...previous, pending: null,
+          message: error instanceof GatewayClientError ? error.message : 'Gateway unavailable.' }));
+      }
+    });
+  }, [gatewayInFlightRef, setGateway]);
+
+  useEffect(() => {
+    if (!health || manualMode) return;
     const expiries = [route?.review?.expiresAt, route?.approval?.expiresAt]
       .map(value => typeof value === 'string' ? Date.parse(value) : value)
       .filter((value): value is number => value !== undefined && Number.isFinite(value) && value > Date.now());
@@ -106,9 +134,9 @@ export function GatewayControls() {
       setNow(expiredAt);
       setGateway(previous => previous.health === health ? { ...clearGatewayHealth(previous, expiredAt), message: 'Gateway status or approval expired. Check gateway again.' } : previous);
       setEditor(previous => previous.consent ? { ...previous, consent: null } : previous);
-    }, Math.max(0, Math.min(health.receivedAt + GATEWAY_HEALTH_MAX_AGE_MS, ...expiries) - Date.now()));
+    }, Math.max(0, Math.min(health.receivedAt + gatewayHealthMaxAge(health), ...expiries) - Date.now()));
     return () => clearTimeout(timer);
-  }, [health, route, setEditor, setGateway]);
+  }, [health, manualMode, route, setEditor, setGateway]);
 
   function closeConsent() {
     setEditor(previous => previous.consent ? { ...previous, consent: null } : previous);
@@ -117,7 +145,8 @@ export function GatewayControls() {
 
   function invalidate(error: unknown, stage?: 'search' | 'fetch') {
     const stageNotice = stage ? `${stage === 'search' ? 'Search' : 'Fetch'} stage rejected or unavailable. Workflow incomplete. ` : '';
-    setGateway({ health: null, review: null, pending: null, message: `${stageNotice}${error instanceof GatewayClientError ? error.message : 'Gateway unavailable.'} Check gateway again before continuing.` });
+    setGateway(previous => ({ health: manualMode ? previous.health : null, review: null, pending: null,
+      message: `${stageNotice}${error instanceof GatewayClientError ? error.message : 'Gateway unavailable.'}${manualMode ? ' No automatic retry.' : ' Check gateway again before continuing.'}` }));
     setEditor(previous => previous.consent ? { ...previous, consent: null } : previous);
   }
 
@@ -145,8 +174,11 @@ export function GatewayControls() {
       setGateway(previous => ({ ...previous, review: null, pending: 'review', message: null }));
       try {
         const response = await api.reviewConfiguration({ route: route.routeId, configurationRef });
-        setNow(Date.now());
-        setGateway(previous => ({ ...previous, pending: null, review: editorRef.current.revision === revision ? { configurationRef, response } : null, message: null }));
+        const refreshedHealth = manualMode && response.matches ? await api.getGatewayHealth() : null;
+        const receivedAt = Date.now();
+        setNow(receivedAt);
+        setGateway(previous => ({ ...previous, ...(refreshedHealth ? { health: { response: refreshedHealth, receivedAt } } : {}),
+          pending: null, review: editorRef.current.revision === revision ? { configurationRef, response } : null, message: null }));
       } catch (error) {
         invalidate(error);
       }
@@ -174,6 +206,27 @@ export function GatewayControls() {
     setEditor(previous => ({ ...previous, consent: createLiveConsent(previous, health, review, capturedAt) }));
   }
 
+  async function prepareManualConsent() {
+    await runGatewayAction(gatewayInFlightRef, async () => {
+      const current = editorRef.current;
+      setGateway(previous => ({ ...previous, pending: 'review', message: null }));
+      try {
+        const preview = api.buildPreview(current.input);
+        const prepared = await prepareManualGateway(api, current.input.routeId, gateway.review);
+        setGateway(previous => ({ ...previous, ...prepared, pending: null, message: null }));
+        if (!mountedRef.current || editorRef.current.revision !== current.revision) return;
+        const capturedAt = Date.now();
+        const inspected = attachPreview(current, preview);
+        const consent = createLiveConsent(inspected, prepared.health, prepared.review, capturedAt);
+        if (!consent) throw new GatewayClientError('VALIDATION_ERROR', liveBlockReason(inspected, prepared.health, prepared.review, capturedAt) ?? 'The request could not be prepared.');
+        setNow(capturedAt);
+        setEditor(previous => previous.revision === current.revision ? { ...inspected, consent } : previous);
+      } catch (error) {
+        invalidate(error);
+      }
+    });
+  }
+
   async function executeLive() {
     const revision = editorRef.current.revision;
     const request = consentedExecution(editorRef.current, health, review, Date.now());
@@ -183,7 +236,7 @@ export function GatewayControls() {
     }
     await runGatewayAction(gatewayInFlightRef, async () => {
       closeConsent();
-      setGateway(previous => ({ ...clearGatewayHealth(previous, Date.now()), pending: 'execute', message: null }));
+      setGateway(previous => ({ ...(manualMode ? previous : clearGatewayHealth(previous, Date.now())), pending: 'execute', message: null }));
       try {
         const response = await api.executeLive(request);
         recordExecution(response);
@@ -192,7 +245,11 @@ export function GatewayControls() {
           if (request.consentEnvelope.outboundStages[0] === 'search') return attachSourceReceipt({ ...previous, sourceReceipt: null }, response, revision);
           return response.executionRecord.stage === 'fetch' && response.executionRecord.status === 'completed' ? previous : clearSourceReceipt(previous);
         });
-        setGateway(previous => ({ ...clearGatewayHealth(previous, Date.now()), pending: null, message: executionNotice(response.executionRecord) }));
+        const record = response.executionRecord;
+        const message = manualMode ? record.status !== 'completed' ? `Request ${record.status}. No automatic retry.`
+          : record.routeId === 'search-then-fetch' ? record.stage === 'search' ? 'Search completed. Select sources to read.' : 'Selected sources read.'
+            : 'Request completed.' : executionNotice(record);
+        setGateway(previous => ({ ...(manualMode ? previous : clearGatewayHealth(previous, Date.now())), pending: null, message }));
       } catch (error) {
         if (request.request.routeId === 'search-then-fetch' && request.consentEnvelope.outboundStages[0] === 'fetch') setEditor(previous => previous.revision === revision ? clearSourceReceipt(previous) : previous);
         invalidate(error, request.request.routeId === 'search-then-fetch' ? request.consentEnvelope.outboundStages[0] : undefined);
@@ -202,36 +259,36 @@ export function GatewayControls() {
 
   return <section className="content-stack section-divider gateway-controls" aria-labelledby="gateway-heading" aria-busy={gateway.pending !== null}>
     <div className="split-row">
-      <SectionHeading id="gateway-heading" icon={<PlugConnectedRegular />}>Local gateway</SectionHeading>
-      <Badge appearance="outline" color="informative">{health ? health.response.status : gateway.pending === 'health' ? 'Checking' : gateway.message ? 'Check required' : 'Not checked'}</Badge>
+      <SectionHeading id="gateway-heading" icon={<PlugConnectedRegular />}>Connection</SectionHeading>
+      <Badge appearance="outline" color="informative">{manualMode ? health?.response.status === 'healthy' ? 'Ready' : 'Paused' : health ? health.response.status : gateway.pending === 'health' ? 'Connecting' : gateway.message ? 'Unavailable' : 'Not checked'}</Badge>
     </div>
-    <dl className="gateway-status">
+    {!manualMode && <dl className="gateway-status">
       <div><dt>Live execution</dt><dd>{health?.response.liveEnabled ? 'Gated' : 'Off'}</dd></div>
       <div><dt>Configuration</dt><dd>{review?.response.evidenceStatus ?? (health ? route?.configurationRef ? 'unverified' : 'unconfigured' : 'Unknown')}</dd></div>
       <div><dt>Remaining attempts</dt><dd>{health ? route?.approval?.remainingAttempts ?? '0 / No finite approval' : 'Unknown'}</dd></div>
       <div><dt>Review date</dt><dd>{review?.response.checkedAt ?? 'Unknown'}</dd></div>
       <div><dt>Finite approval</dt><dd>{route?.approval ? route.approval.stopped ? 'Stopped' : route.approval.running ? 'Busy' : `Expires ${route.approval.expiresAt}` : 'None reported'}</dd></div>
       <div><dt>Providers probed</dt><dd>No</dd></div>
-    </dl>
-    <p className="muted">Local availability only; not provider readiness or execution evidence. Configuration review does not authorize inference.</p>
-    {review && <p className="muted">Configuration match: {review.response.matches ? 'Reported match' : 'Not established'} / Supported capabilities: {review.response.supportedCapabilities.join(', ') || 'None reported'} / Review expiry: {review.response.review?.expiresAt ?? 'Unknown'}</p>}
+    </dl>}
+    <p className="muted">{manualMode ? 'Uncapped manual requests. Provider charges apply.' : 'Connection availability only; not provider readiness or execution evidence. Configuration review does not authorize inference.'}</p>
+    {!manualMode && review && <p className="muted">Configuration match: {review.response.matches ? 'Reported match' : 'Not established'} / Supported capabilities: {review.response.supportedCapabilities.join(', ') || 'None reported'} / Review expiry: {review.response.review?.expiresAt ?? 'Unknown'}</p>}
     <div className="inline-row">
-      <Button icon={<PlugConnectedRegular />} disabled={gateway.pending !== null} onClick={() => { void checkGateway(); }}>Check gateway</Button>
-      <Button icon={<ShieldRegular />} disabled={gateway.pending !== null || !fresh || !route?.configurationRef} onClick={() => { void reviewConfiguration(); }}>Review configuration</Button>
+      {!manualMode && <><Button icon={<PlugConnectedRegular />} disabled={gateway.pending !== null} onClick={() => { void checkGateway(); }}>Check gateway</Button>
+        <Button icon={<ShieldRegular />} disabled={gateway.pending !== null || !fresh || !route?.configurationRef} onClick={() => { void reviewConfiguration(); }}>Review configuration</Button></>}
       {api.recoverCompletedExecution && editor.input.routeId === 'foundry-direct' && <Button icon={<DocumentRegular />}
         disabled={gateway.pending !== null} onClick={() => { void loadCompletedResult(); }}>Load completed result</Button>}
       <Tooltip content={`${runLabel}. Exact request consent required.`} relationship="description">
-        <Button ref={runButtonRef} icon={combined ? fetchStage ? <DocumentRegular /> : <SearchRegular /> : <PlayRegular />} disabled={gateway.pending !== null || blockReason !== null} aria-describedby="live-execution-note" onClick={openConsent}>{runLabel}</Button>
+        <Button ref={runButtonRef} icon={combined ? fetchStage ? <DocumentRegular /> : <SearchRegular /> : <PlayRegular />} disabled={gateway.pending !== null || (manualMode ? !route?.configurationRef : blockReason !== null)} aria-describedby="live-execution-note" onClick={() => { if (manualMode) void prepareManualConsent(); else openConsent(); }}>{runLabel}</Button>
       </Tooltip>
     </div>
-    <p className="muted" id="live-execution-note">{gateway.pending === 'execute' ? 'Awaiting the submitted execution. No automatic retry.' : blockReason ?? 'Exact request consent required. No provider request submitted for this revision.'}</p>
+    <p className="muted" id="live-execution-note">{gateway.pending === 'execute' ? 'Awaiting the submitted execution. No automatic retry.' : manualMode ? gateway.pending ? 'Preparing request.' : 'Request confirmation required.' : blockReason ?? 'Exact request consent required. No provider request submitted for this revision.'}</p>
     {gateway.message && <MessageBar intent="info"><MessageBarBody>{gateway.message}</MessageBarBody></MessageBar>}
     <Dialog open={dialogOpen} onOpenChange={(_event, data) => { if (!data.open) closeConsent(); }}>
       <DialogSurface className="gateway-consent">
         <DialogBody>
           <DialogTitle>Confirm exact outbound request</DialogTitle>
           <DialogContent className="content-stack">
-            {consent && <LiveConsentDetails consent={consent} onCheckedChange={checked => {
+            {consent && <LiveConsentDetails consent={consent} manualTesting={manualApproval} onCheckedChange={checked => {
               setEditor(previous => previous.consent && previous.consent.revision === previous.revision ? { ...previous, consent: { ...previous.consent, checked } } : previous);
             }} />}
           </DialogContent>

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConfigurationReviewResponseSchema, GatewayHealthResponseSchema, LiveExecutionRequestSchema, LiveExecutionResponseSchema, ROUTES, defaultInput } from '@app/shared';
+import { ConfigurationReviewResponseSchema, DemoRunRequestSchema, GatewayHealthResponseSchema, LiveExecutionRequestSchema, LiveExecutionResponseSchema, ROUTES, defaultInput } from '@app/shared';
 import type { ConfigurationReviewRequest, LiveExecutionRequest, LiveExecutionResponse, RequestInput } from '@app/shared';
 import { createGatewayClient } from '../src/api/gatewayClient';
 
@@ -23,6 +23,38 @@ const syntheticExecution = LiveExecutionResponseSchema.parse({ executionRecord: 
 afterEach(() => vi.useRealTimers());
 
 describe('SYNTHETIC injected gateway transport', () => {
+  it('displays safe provider rejection codes and trace IDs without echoing provider messages or retrying', async () => {
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ error: {
+      code: 'WEB_IQ_BAD_REQUEST', message: 'SYNTHETIC_PRIVATE_PROVIDER_MESSAGE',
+      details: { provider: 'web-iq', httpStatus: 400, code: 'HandlerInvalidInput', parameter: 'scopeName', traceId: 'SYNTHETIC_trace' },
+    } }, { status: 502 }));
+    const request = DemoRunRequestSchema.parse({ request: syntheticInput,
+      consent: { confirmed: true, exactRequest: syntheticInput, outboundStages: ['search'] } });
+    const error = await createGatewayClient({ fetch: fetchRequest }).runDemo(request).catch(failure => failure);
+    expect(error.message).toContain('HandlerInvalidInput');
+    expect(error.message).toContain('Parameter: scopeName');
+    expect(error.message).toContain('The saved Scope was rejected.');
+    expect(error.message).toContain('explicitly choose website filters');
+    expect(error.message).toContain('Trace: SYNTHETIC_trace');
+    expect(error.message).not.toContain('SYNTHETIC_PRIVATE_PROVIDER_MESSAGE');
+    expect(fetchRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses only status and a consented run for the thin demo without health/review/allowance requests', async () => {
+    const status = { ready: true, routes: ROUTES.map(route => ({ routeId: route.id, configured: true })) };
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(status)).mockResolvedValueOnce(Response.json(syntheticExecution));
+    const client = createGatewayClient({ fetch: fetchRequest });
+    const payload = DemoRunRequestSchema.parse({ request: syntheticInput,
+      consent: { confirmed: true, exactRequest: syntheticInput, outboundStages: ['search'] } });
+    await expect(client.getDemoStatus()).resolves.toEqual(status);
+    await expect(client.runDemo(payload)).resolves.toEqual(syntheticExecution);
+    expect(fetchRequest.mock.calls.map(([url]) => url)).toEqual(['/api/status', '/api/run']);
+    expect(JSON.parse(String(fetchRequest.mock.calls[1][1]?.body))).toEqual(payload);
+    const count = fetchRequest.mock.calls.length;
+    await expect(client.runDemo({ ...payload, request: { ...payload.request, question: 'Changed after consent' } })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(fetchRequest).toHaveBeenCalledTimes(count);
+  });
+
   it('loads the registered completed result with a GET and no caller-selected provider ID or execution request', async () => {
     const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(Response.json(syntheticExecution));
     const client = createGatewayClient({ fetch: fetchRequest });

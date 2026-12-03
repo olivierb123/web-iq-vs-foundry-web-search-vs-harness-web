@@ -19,7 +19,7 @@ export function StateSwitcher() {
           {states.map((state) => <Option key={state} value={state}>{state}</Option>)}
         </Dropdown>
       </Field>
-      <span className="muted">Local content only. Actual provider evidence is unchanged.</span>
+      <span className="muted">Example content only. Actual provider evidence is unchanged.</span>
     </aside>
   );
 }

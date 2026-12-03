@@ -251,6 +251,6 @@ export class FoundryTransport {
       : request.question;
     const body = { conversation: conversation.data.id, input };
     return this.#postNative(route, '/responses', route === 'harness-web' ? body
-      : { ...body, agent_reference: { type: 'agent_reference', name: pin.name, version: pin.version } });
+      : { ...body, tool_choice: 'required', agent_reference: { type: 'agent_reference', name: pin.name, version: pin.version } });
   }
 }

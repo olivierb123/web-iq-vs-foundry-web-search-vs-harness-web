@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import {
-  buildPlan, CLAIM_REVIEWS, ConfigurationReviewRequestSchema, ConsentEnvelopeSchema, ExecutionRecordSchema,
+  buildPlan, CLAIM_REVIEWS, ConfigurationReviewRequestSchema, ConsentEnvelopeSchema, defaultInput, DemoRunRequestSchema, DemoStatusResponseSchema, ExecutionRecordSchema,
   executionStages, GatewayErrorResponseSchema, GatewayHealthResponseSchema, LiveExecutionResponseSchema,
   parseSelectors, ROUTES, SCENARIOS, validatePublicUrl,
 } from '../src/index.ts';
@@ -17,6 +17,18 @@ test('all four approved scenarios build independent local previews', () => {
   for (const scenario of SCENARIOS) assert.equal(buildPlan(scenario.input).routeId, scenario.input.routeId);
 });
 
+test('banking and standalone defaults use explicit Web-only regulator sites, never an uncreated saved Scope', () => {
+  for (const input of [SCENARIOS[0].input, defaultInput('web-iq')]) {
+    const preview = buildPlan(input);
+    assert.equal(preview.sourcePolicy.mode, 'sites');
+    assert.deepEqual(preview.sourcePolicy.includeSites, ['bis.org', 'eba.europa.eu']);
+    assert.equal(preview.sourcePolicy.scopeName, null);
+    assert.equal(preview.sourcePolicy.failOnMissingScope, false);
+    assert.deepEqual(input.resultTypes, ['Web']);
+    assert.equal(input.scopeName ?? '', '');
+  }
+});
+
 test('exclusion wins without discarding the requested source lists', () => {
   const plan = buildPlan({ routeId: 'web-iq', question: 'Public guidance', sourceMode: 'sites',
     includeSites: 'bis.org\neba.europa.eu', excludeSites: 'bis.org' });
@@ -27,12 +39,16 @@ test('exclusion wins without discarding the requested source lists', () => {
 });
 
 test('saved Scopes fail closed and remain alternate to site lists', () => {
-  const plan = buildPlan(SCENARIOS[0].input);
-  assert.equal(plan.sourcePolicy.scopeName, 'ApprovedRegulators');
+  const scoped = { ...SCENARIOS[0].input, sourceMode: 'scope' as const, includeSites: '', scopeName: 'SYNTHETIC_ExistingScope' };
+  const plan = buildPlan(scoped);
+  assert.equal(plan.sourcePolicy.scopeName, 'SYNTHETIC_ExistingScope');
   assert.equal(plan.sourcePolicy.failOnMissingScope, true);
   assert.equal(plan.sourcePolicy.scopeApplied, 'unknown');
-  assert.throws(() => buildPlan({ ...SCENARIOS[0].input, scopeName: '' }), /existing saved Scope/);
-  assert.throws(() => buildPlan({ ...SCENARIOS[0].input, includeSites: 'bis.org' }), /alternate modes/);
+  assert.throws(() => buildPlan({ ...scoped, scopeName: '' }), /existing saved Scope/);
+  assert.throws(() => buildPlan({ ...scoped, includeSites: 'bis.org' }), /alternate modes/);
+  for (const scopeName of ['Two Words', 'Scope/Path', 'Scope\u00e9', 'A'.repeat(129)]) {
+    assert.throws(() => buildPlan({ ...scoped, scopeName }), /1-128 ASCII/);
+  }
 });
 
 test('direct and toolbox expectations are draft claims and incompatible controls are rejected', () => {
@@ -131,6 +147,23 @@ test('gateway health distinguishes local availability from provider verification
   assert.equal(GatewayHealthResponseSchema.safeParse({ ...health, routes: Array.from({ length: 5 }, () => health.routes[0]) }).success, false);
 });
 
+test('uncapped gateway authority requires both the manual marker and an explicit manual-mode opt-in', () => {
+  const approval = { reference: 'SYNTHETIC_manual', expiresAt: '2026-12-01T10:05:00Z', mode: 'manual',
+    remainingAttempts: null, stopped: false, running: false };
+  const health = { status: 'healthy', liveEnabled: true, configurationStatus: 'reviewed', providersProbed: false,
+    routes: ROUTES.map(route => ({ routeId: route.id, configurationRef: 'SYNTHETIC_config',
+      review: { reference: 'SYNTHETIC_review', expiresAt: approval.expiresAt }, approval })),
+  };
+  assert.equal(GatewayHealthResponseSchema.safeParse(health).success, false);
+  assert.equal(GatewayHealthResponseSchema.safeParse({ ...health, manualTestingEnabled: true }).success, true);
+  const { mode: ignoredMode, ...unmarked } = approval;
+  assert.equal(ignoredMode, 'manual');
+  assert.equal(GatewayHealthResponseSchema.safeParse({ ...health, manualTestingEnabled: true,
+    routes: health.routes.map(route => ({ ...route, approval: unmarked })) }).success, false);
+  assert.equal(GatewayHealthResponseSchema.safeParse({ ...health, manualTestingEnabled: true,
+    routes: health.routes.map(route => ({ ...route, approval: { ...approval, remainingAttempts: 1000 } })) }).success, false);
+});
+
 test('configuration review accepts opaque server references, never browser-owned endpoints or secrets', () => {
   assert.deepEqual(ConfigurationReviewRequestSchema.parse({ route: 'web-iq', configurationRef: 'reviewed-search' }), {
     route: 'web-iq', configurationRef: 'reviewed-search',
@@ -148,6 +181,22 @@ test('consent is explicit and includes the exact request and outbound stages', (
   assert.equal(ConsentEnvelopeSchema.safeParse({ ...consent, confirmed: false }).success, false);
   assert.equal(ConsentEnvelopeSchema.safeParse({ ...consent, outboundStages: [] }).success, false);
   assert.equal(ConsentEnvelopeSchema.safeParse({ ...consent, finiteApprovalRef: '' }).success, false);
+});
+
+test('the thin demo API needs only an exact confirmed request and stage, never gateway review or allowance references', () => {
+  const request = SCENARIOS[1].input;
+  const payload = { request, consent: { confirmed: true, exactRequest: request, outboundStages: ['search'] } };
+  assert.equal(DemoRunRequestSchema.safeParse(payload).success, true);
+  assert.equal(DemoRunRequestSchema.safeParse({ request }).success, false);
+  assert.equal(DemoRunRequestSchema.safeParse({ ...payload, consent: { ...payload.consent, confirmed: false } }).success, false);
+  assert.equal(DemoRunRequestSchema.safeParse({ ...payload, request: { ...request, question: 'Changed after consent' } }).success, false);
+  assert.equal(DemoRunRequestSchema.safeParse({ ...payload, consent: { ...payload.consent, outboundStages: ['fetch'] } }).success, false);
+  assert.equal(DemoRunRequestSchema.safeParse({ ...payload, approvalRef: 'SYNTHETIC_OLD_GATEWAY' }).success, false);
+  const fetch = SCENARIOS[2].input;
+  assert.equal(DemoRunRequestSchema.safeParse({ request: fetch,
+    consent: { confirmed: true, exactRequest: fetch, outboundStages: ['fetch'] } }).success, true);
+  assert.equal(DemoStatusResponseSchema.safeParse({ ready: true,
+    routes: ROUTES.map(route => ({ routeId: route.id, configured: true })) }).success, true);
 });
 
 test('gateway responses reject previews as results and keep sanitized errors structured', () => {

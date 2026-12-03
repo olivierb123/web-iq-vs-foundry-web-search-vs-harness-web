@@ -1,4 +1,4 @@
-import { createLightTheme } from '@fluentui/react-components';
+import { createDarkTheme } from '@fluentui/react-components';
 import type { BrandVariants, Theme } from '@fluentui/react-components';
 
 const brand: BrandVariants = {
@@ -9,18 +9,23 @@ const brand: BrandVariants = {
 };
 
 export const theme: Theme = {
-  ...createLightTheme(brand),
+  ...createDarkTheme(brand),
   fontFamilyBase: '"IBM Plex Sans", "Segoe UI", sans-serif',
   fontFamilyNumeric: '"IBM Plex Sans", "Segoe UI", sans-serif',
   fontFamilyMonospace: 'Consolas, "Liberation Mono", monospace',
-  colorNeutralBackground1: '#FFFFFF',
-  colorNeutralBackground2: '#F5F7F5',
-  colorNeutralBackground3: '#EAF0EB',
-  colorNeutralForeground1: '#202823',
-  colorNeutralForeground2: '#56635B',
-  colorNeutralForeground3: '#56635B',
-  colorNeutralStroke1: '#CDD5CF',
-  colorNeutralStroke2: '#CDD5CF',
+  colorNeutralBackground1: '#1D2220',
+  colorNeutralBackground2: '#141716',
+  colorNeutralBackground3: '#181C1B',
+  colorNeutralForeground1: '#EEF2EF',
+  colorNeutralForeground2: '#B8C2BC',
+  colorNeutralForeground3: '#B8C2BC',
+  colorNeutralStroke1: '#414A45',
+  colorNeutralStroke2: '#414A45',
+  colorBrandBackground: '#7DD9B2',
+  colorBrandBackgroundHover: '#9DE5C8',
+  colorBrandBackgroundPressed: '#60BF98',
+  colorBrandForeground1: '#7DD9B2',
+  colorNeutralForegroundOnBrand: '#112B20',
   borderRadiusSmall: '4px',
   borderRadiusMedium: '4px',
   borderRadiusLarge: '4px',

@@ -13,7 +13,7 @@ export function fieldErrors(error: unknown): FieldErrors {
     }
     return fields;
   }
-  const message = error instanceof Error ? error.message : 'The local request could not be validated.';
+  const message = error instanceof Error ? error.message : 'The request could not be validated.';
   if (/include sites/i.test(message)) fields.includeSites = message;
   else if (/exclude sites/i.test(message)) fields.excludeSites = message;
   else if (/enter the name/i.test(message)) fields.scopeName = message;

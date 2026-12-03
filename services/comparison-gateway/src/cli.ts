@@ -5,6 +5,7 @@ import { DEFAULT_GATEWAY_PORT, startGateway } from './server.ts';
 import type { RunningGateway } from './server.ts';
 import { loadOperatorConfig } from './operatorConfig.ts';
 import { createRealGatewayController, handleOperatorCommand } from './realExecutionGate.ts';
+import { createDemoApi } from './demoApi.ts';
 import type { LocalOperatorAuthority } from './realExecutionGate.ts';
 
 export function parseCliPort(args: readonly string[]): number {
@@ -54,10 +55,12 @@ function attachOperatorStdin(operator: LocalOperatorAuthority): () => void {
 
 export async function runCli(args: readonly string[] = process.argv.slice(2)): Promise<RunningGateway> {
   const options = parseCliOptions(args);
-  const composition = options.configPath ? createRealGatewayController(await loadOperatorConfig(options.configPath)) : undefined;
+  const config = options.configPath ? await loadOperatorConfig(options.configPath) : undefined;
+  const composition = config ? config.manualTestingEnabled ? createDemoApi(config) : createRealGatewayController(config) : undefined;
   const running = await startGateway({ port: options.port, controller: composition?.controller });
-  process.stdout.write(`Local comparison gateway: ${running.url} (${composition
-    ? 'metadata configured; live execution disabled until explicit review and private finite approval' : 'live execution disabled; providers unconfigured'})\n`);
+  process.stdout.write(`Local comparison gateway: ${running.url} (${config?.manualTestingEnabled
+    ? 'thin demo API; exact request consent required; provider charges apply'
+    : composition ? 'metadata configured; live execution disabled until explicit review and private finite approval' : 'live execution disabled; providers unconfigured'})\n`);
   const detach = composition && options.operatorStdin ? attachOperatorStdin(composition.operator) : undefined;
   return { ...running, close: async () => { detach?.(); composition?.operator.stop(); await running.close(); } };
 }

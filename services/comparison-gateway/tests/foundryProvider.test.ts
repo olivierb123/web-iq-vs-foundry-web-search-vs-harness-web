@@ -28,15 +28,18 @@ describe('SYNTHETIC bounded native Foundry HTTP transport', () => {
       ? new FoundryTransport(parseOperatorConfig({ ...fixture.config, nativeFetchMode: 'managed-egress-demo' }), fixture.options)
       : fixture.transport;
     const returned = await transport.invoke(route, request, fingerprint);
-    if (route !== 'harness-web') expect(normalizeFoundryResponse(route, returned, fixture.config).status).toBe('completed');
+    if (route !== 'harness-web') expect(normalizeFoundryResponse(route, { ...returned as object, tool_choice: 'required' }, fixture.config).status).toBe('completed');
     const posts = fixture.calls.filter(call => call.method === 'POST');
     expect(posts).toHaveLength(2);
     const base = route === 'harness-web' ? `${fixture.config.projectEndpoint}/agents/wgw-harness-reader/endpoint/protocols/openai` : `${fixture.config.projectEndpoint}/openai/v1`;
     const query = route === 'harness-web' ? '?api-version=v1' : '';
     expect(posts.map(call => call.url)).toEqual([`${base}/conversations${query}`, `${base}/responses${query}`]);
     expect(posts[1].body).toMatchObject({ conversation: 'conv_SYNTHETIC_ONLY', input: expect.any(String) });
-    expect(Object.keys(posts[1].body ?? {}).sort()).toEqual(route === 'harness-web' ? ['conversation', 'input'] : ['agent_reference', 'conversation', 'input']);
-    if (route !== 'harness-web') expect(posts[1].body?.agent_reference).toMatchObject({ type: 'agent_reference', version: route === 'foundry-direct' ? '1' : '2' });
+    expect(Object.keys(posts[1].body ?? {}).sort()).toEqual(route === 'harness-web' ? ['conversation', 'input'] : ['agent_reference', 'conversation', 'input', 'tool_choice']);
+    if (route !== 'harness-web') {
+      expect(posts[1].body?.agent_reference).toMatchObject({ type: 'agent_reference', version: route === 'foundry-direct' ? '1' : '2' });
+      expect(posts[1].body?.tool_choice).toBe('required');
+    }
     expect(fixture.calls.every(call => call.redirect === 'error')).toBe(true);
     expect(fixture.credentialFactory).toHaveBeenCalledTimes(1);
   });
@@ -170,6 +173,44 @@ describe('SYNTHETIC provider payloads through real search normalizers', () => {
     expect(output).not.toContain('SYNTHETIC assistant summary');
   });
 
+  it('distinguishes content-filtered output from a completed answer with no web evidence without displaying either as grounded success', () => {
+    const config = parseOperatorConfig(syntheticOperatorConfig());
+    const complete = syntheticSearchResponse();
+    const blocked = { ...complete, status: 'incomplete', incomplete_details: { reason: 'content_filter' },
+      content_filters: [{ blocked: true, source_type: 'completion', content_filter_results: { sexual: { filtered: true } } }] };
+    try { normalizeFoundryResponse('foundry-direct', blocked, config); throw new Error('Expected content filtering'); }
+    catch (error) { expect(error).toMatchObject({ code: 'CONTENT_FILTERED' }); }
+    const noSearch = { ...complete, output: complete.output.filter(item => item.type === 'message') };
+    try { normalizeFoundryResponse('foundry-direct', noSearch, config); throw new Error('Expected missing search evidence'); }
+    catch (error) { expect(error).toMatchObject({ code: 'WEB_EVIDENCE_MISSING' }); }
+  });
+
+  it('accepts a completed native web_search open_page follow-up without confusing it with the managed reader or accepting private URLs', () => {
+    const config = parseOperatorConfig(syntheticOperatorConfig());
+    const original = syntheticSearchResponse();
+    const opened = { ...original.output[0], id: 'SYNTHETIC_OPEN_PAGE',
+      action: { type: 'open_page', url: 'https://www.ibm.com/new/announcements/synthetic' } };
+    const payload = { ...original, tool_choice: 'required', output: [original.output[0], opened, original.output[1]] };
+    const result = normalizeFoundryResponse('foundry-direct', payload, config);
+    expect(result.status).toBe('completed');
+    expect(result.events).toHaveLength(2);
+    expect(result.events.every(event => event.name === 'web_search')).toBe(true);
+    expect(result.citations).toHaveLength(1);
+    expect(() => normalizeFoundryResponse('foundry-direct', { ...payload, output: [original.output[0],
+      { ...opened, action: { type: 'open_page', url: 'http://127.0.0.1/' } }, original.output[1]] }, config)).toThrowError();
+  });
+
+  it('accepts separately completed toolbox results that cite overlapping sources while deduplicating displayed citations', () => {
+    const config = parseOperatorConfig(syntheticOperatorConfig());
+    const original = syntheticSearchResponse('foundry-toolbox');
+    const repeated = { ...structuredClone(original.output[0]), id: 'SYNTHETIC_SECOND_MCP_RESULT' };
+    const record = normalizeFoundryResponse('foundry-toolbox', { ...original,
+      output: [original.output[0], repeated, original.output[1]] }, config);
+    expect(record.status).toBe('completed');
+    expect(record.events).toHaveLength(2);
+    expect(record.citations).toHaveLength(1);
+  });
+
   it.each(['foundry-direct', 'foundry-toolbox'] as const)('normalizes %s summaries, actual URL annotations and completed native calls only', route => {
     const config = parseOperatorConfig(syntheticOperatorConfig());
     const payload = syntheticSearchResponse(route);
@@ -202,7 +243,9 @@ describe('SYNTHETIC provider payloads through real search normalizers', () => {
     if (variant === 'oversized') Object.assign(payload, { output_text: 'S'.repeat(MAX_PROVIDER_BYTES + 1) });
     if (variant === 'private-error') Object.assign(payload, { status: 'failed', error: { message: 'SYNTHETIC_PRIVATE_ERROR' } });
     if (variant === 'duplicate-event') payload.output.push(structuredClone(payload.output[0]));
-    expect(() => normalizeFoundryResponse('foundry-direct', payload, config)).toThrowError('The provider did not return valid, permitted execution evidence. Live execution has stopped.');
+    expect(() => normalizeFoundryResponse('foundry-direct', payload, config)).toThrowError(variant === 'narration-only'
+      ? 'The provider returned no verifiable searched and cited answer. No grounded result is available.'
+      : 'The provider did not return valid, permitted execution evidence. Live execution has stopped.');
   });
 
   it.each(['wrong-server', 'wrong-tool', 'missing-output', 'failed-result', 'missing-tool-citations', 'unmatched-assistant-citation', 'extra-discovered-tool'] as const)('requires matched toolbox result evidence: %s', variant => {

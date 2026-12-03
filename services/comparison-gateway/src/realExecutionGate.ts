@@ -3,10 +3,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { z as schema } from 'zod';
 import {
   buildPlan, ConfigurationReviewRequestSchema, ConfigurationReviewResponseSchema, ExecutionRecordSchema, executionStages,
-  GatewayHealthResponseSchema, GatewayReferenceSchema, LiveExecutionRequestSchema, RequestInputSchema, RouteIdSchema, SourceCandidateSetSchema,
+  FiniteApprovalSnapshotSchema, GatewayHealthResponseSchema, GatewayReferenceSchema, LiveExecutionRequestSchema, RequestInputSchema, RouteIdSchema, SourceCandidateSetSchema,
 } from '@app/shared';
 import type {
-  Citation, ConfigurationReviewResponse, FiniteApprovalSnapshot, GatewayHealthResponse, LiveExecutionResponse,
+  Citation, ConfigurationReviewResponse, ExecutionApprovalSnapshot, FiniteApprovalSnapshot, GatewayHealthResponse, LiveExecutionResponse,
   NormalizedRequestInput, RequestPreview, RouteId,
 } from '@app/shared';
 import type { FiniteApprovalInput } from './executionGate.ts';
@@ -39,7 +39,7 @@ interface Allowance {
   readonly reference: string;
   readonly review: Review;
   readonly expiresAt: number;
-  remainingAttempts: number;
+  remainingAttempts: number | null;
   running: boolean;
   stopped: boolean;
 }
@@ -59,6 +59,7 @@ export interface RealGatewayController {
 }
 export interface LocalOperatorAuthority {
   issueFiniteApproval(input: FiniteApprovalInput): FiniteApprovalSnapshot;
+  resumeManualTesting(): { manualTestingEnabled: true; stopped: false };
   stop(): void;
 }
 export interface RealGatewayComposition {
@@ -66,13 +67,15 @@ export interface RealGatewayComposition {
   readonly operator: LocalOperatorAuthority;
 }
 
-export function handleOperatorCommand(input: unknown, operator: LocalOperatorAuthority): FiniteApprovalSnapshot | { stopped: true } {
+export function handleOperatorCommand(input: unknown, operator: LocalOperatorAuthority): FiniteApprovalSnapshot | { stopped: true } | { manualTestingEnabled: true; stopped: false } {
   const parsed = schema.discriminatedUnion('command', [
     allowanceInput.extend({ command: schema.literal('approve') }).strict(),
     schema.object({ command: schema.literal('stop') }).strict(),
+    schema.object({ command: schema.literal('resume-manual') }).strict(),
   ]).safeParse(input);
   if (!parsed.success) throw new GatewayError('VALIDATION_ERROR');
   if (parsed.data.command === 'stop') { operator.stop(); return { stopped: true }; }
+  if (parsed.data.command === 'resume-manual') return operator.resumeManualTesting();
   const { command: ignoredCommand, ...allowance } = parsed.data;
   if (ignoredCommand !== 'approve') throw new GatewayError('VALIDATION_ERROR');
   return operator.issueFiniteApproval(allowance);
@@ -145,11 +148,21 @@ class ConfiguredGateway {
     for (const route of RouteIdSchema.options) this.#invalidate(route);
   }
 
-  #allowanceSnapshot(allowance: Allowance): FiniteApprovalSnapshot {
+  resumeManualTesting(): { manualTestingEnabled: true; stopped: false } {
+    if (!this.#config.manualTestingEnabled || !this.#config.operatorExecutionEnabled) throw new GatewayError('LIVE_DISABLED');
+    if (this.#running || this.#reviewing) throw new GatewayError('EXECUTION_IN_PROGRESS');
+    this.stop();
+    this.#stopped = false;
+    return { manualTestingEnabled: true, stopped: false };
+  }
+
+  #allowanceSnapshot(allowance: Allowance): ExecutionApprovalSnapshot {
     return {
       reference: allowance.reference, expiresAt: new Date(allowance.expiresAt).toISOString(),
-      remainingAttempts: allowance.remainingAttempts, running: allowance.running,
       stopped: allowance.stopped || this.#stopped || allowance.expiresAt <= this.#now() || this.#currentReview(allowance.review.route) !== allowance.review,
+      running: allowance.running,
+      ...(allowance.remainingAttempts === null ? { mode: 'manual' as const, remainingAttempts: null }
+        : { remainingAttempts: allowance.remainingAttempts }),
     };
   }
 
@@ -165,9 +178,11 @@ class ConfiguredGateway {
     });
     const configurationStatus = routes.some(route => route.review !== null) ? 'reviewed' : 'unverified';
     return GatewayHealthResponseSchema.parse({
-      status: this.#stopped || configurationStatus !== 'reviewed' ? 'degraded' : 'healthy', configurationStatus,
+      status: this.#stopped || (!this.#config.manualTestingEnabled && configurationStatus !== 'reviewed') ? 'degraded' : 'healthy', configurationStatus,
       liveEnabled: this.#config.operatorExecutionEnabled && !this.#stopped
-        && routes.some(route => route.review && route.approval && !route.approval.stopped && route.approval.remainingAttempts > 0),
+        && routes.some(route => route.review && route.approval && !route.approval.stopped
+          && (route.approval.remainingAttempts === null || route.approval.remainingAttempts > 0)),
+      ...(this.#config.manualTestingEnabled ? { manualTestingEnabled: true } : {}),
       providersProbed: false, routes,
     });
   }
@@ -201,6 +216,11 @@ class ConfiguredGateway {
       if (generation !== this.#generation || expiresAt <= this.#now()) return unverified(new Date(this.#now()).toISOString());
       const review: Review = Object.freeze({ route, reference: `review_${randomUUID()}`, revision: this.#config.revision, expiresAt, fingerprints });
       this.#reviews.set(route, review);
+      if (this.#config.manualTestingEnabled && this.#config.operatorExecutionEnabled && !this.#stopped
+        && (route !== 'harness-web' || this.#config.nativeFetchMode)) {
+        this.#allowances.set(route, { reference: `manual_${randomUUID()}`, review, expiresAt,
+          remainingAttempts: null, running: false, stopped: false });
+      }
       return ConfigurationReviewResponseSchema.parse({
         route, matches: true, evidenceStatus: 'reviewed', checkedAt: new Date(this.#now()).toISOString(),
         supportedCapabilities: route === 'web-iq' ? ['search', 'source-controls', 'standalone-api', 'operator-confirmed-resource-binding']
@@ -238,7 +258,7 @@ class ConfiguredGateway {
     };
     this.#allowances.set(parsed.data.route, allowance);
     this.#stopped = false;
-    return this.#allowanceSnapshot(allowance);
+    return FiniteApprovalSnapshotSchema.parse(this.#allowanceSnapshot(allowance));
   }
 
   #candidateSelection(request: NormalizedRequestInput, review: Review): CandidateReceipt {
@@ -283,7 +303,7 @@ class ConfiguredGateway {
     if (this.#running || this.#reviewing) throw new GatewayError('EXECUTION_IN_PROGRESS');
     const allowance = this.#allowances.get(request.routeId);
     if (!allowance || allowance.reference !== approvalRef || allowance.review !== review || allowance.stopped
-      || allowance.expiresAt <= this.#now() || allowance.remainingAttempts <= 0) throw new GatewayError('APPROVAL_EXHAUSTED');
+      || allowance.expiresAt <= this.#now() || (allowance.remainingAttempts !== null && allowance.remainingAttempts <= 0)) throw new GatewayError('APPROVAL_EXHAUSTED');
     let plan: RequestPreview;
     const stages = executionStages(request);
     let receipt: CandidateReceipt | undefined;
@@ -309,7 +329,7 @@ class ConfiguredGateway {
     const fingerprint = review.fingerprints.get(providerRoute);
     if (!fingerprint) throw new GatewayError('CONFIGURATION_UNVERIFIED');
     const snapshot = freezeSnapshot(RequestInputSchema.parse(request));
-    allowance.remainingAttempts -= 1;
+    if (allowance.remainingAttempts !== null) allowance.remainingAttempts -= 1;
     if (receipt) this.#candidates.delete(receipt.reference);
     allowance.running = true;
     this.#running = true;
@@ -335,7 +355,8 @@ class ConfiguredGateway {
       }
       return { executionRecord: ExecutionRecordSchema.parse(executionRecord) };
     } catch (error) {
-      this.stop();
+      if (this.#config.manualTestingEnabled && allowance.remainingAttempts === null) this.#invalidate(request.routeId);
+      else this.stop();
       process.stderr.write(`${JSON.stringify({ kind: 'foundry_execution_stopped', phase,
         code: error instanceof GatewayError ? error.code : 'INTERNAL_ERROR' })}\n`);
       throw new GatewayError('PROVIDER_FAILURE');
@@ -348,6 +369,7 @@ export function createRealGatewayController(input: unknown, options: RealGateway
   return Object.freeze({
     controller: Object.freeze({ health: configured.health.bind(configured), reviewConfiguration: configured.reviewConfiguration.bind(configured), execute: configured.execute.bind(configured),
       recoverCompletedExecution: configured.recoverCompletedExecution.bind(configured) }),
-    operator: Object.freeze({ issueFiniteApproval: configured.issueFiniteApproval.bind(configured), stop: configured.stop.bind(configured) }),
+    operator: Object.freeze({ issueFiniteApproval: configured.issueFiniteApproval.bind(configured),
+      resumeManualTesting: configured.resumeManualTesting.bind(configured), stop: configured.stop.bind(configured) }),
   });
 }

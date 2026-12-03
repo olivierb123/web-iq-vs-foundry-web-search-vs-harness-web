@@ -44,6 +44,9 @@ function sourcePolicy(input: NormalizedRequestInput, searchRouteId: string) {
   }
   if (input.sourceMode === 'scope' && (includeSites.length || excludeSites.length)) throw new Error('Saved Scope and per-call site lists are alternate modes; clear the inactive controls explicitly.');
   if (input.sourceMode === 'scope' && !scopeName) throw new Error('Enter the name of an existing saved Scope; missing Scope fails closed.');
+  if (input.sourceMode === 'scope' && !/^[A-Za-z0-9._-]{1,128}$/.test(scopeName)) {
+    throw new Error('Enter the name of an existing saved Scope using 1-128 ASCII letters, digits, dots, underscores or hyphens.');
+  }
   if (input.sourceMode !== 'scope' && scopeName) throw new Error('A saved Scope name requires saved Scope mode.');
   if (input.sourceMode !== 'sites' && (includeSites.length || excludeSites.length)) throw new Error('Site selectors require per-call sites mode.');
   return SourcePolicySchema.parse({ mode: input.sourceMode, includeSites, excludeSites,

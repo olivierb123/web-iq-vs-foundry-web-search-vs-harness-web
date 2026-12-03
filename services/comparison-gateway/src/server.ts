@@ -3,11 +3,13 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createGatewayController } from './executionGate.ts';
 import type { GatewayController } from './executionGate.ts';
 import { GatewayError, sanitizeError } from './errors.ts';
-import type { LiveExecutionResponse } from '@app/shared';
+import type { DemoStatusResponse, LiveExecutionResponse } from '@app/shared';
 
 export const MAX_BODY_BYTES = 256 * 1024;
 export const DEFAULT_GATEWAY_PORT = 8787;
 const methods = new Map([
+  ['/api/status', 'GET'],
+  ['/api/run', 'POST'],
   ['/api/health', 'GET'],
   ['/api/configuration/review', 'POST'],
   ['/api/live/execute', 'POST'],
@@ -15,6 +17,8 @@ const methods = new Map([
 ]);
 
 export type GatewayHttpController = Pick<GatewayController, 'health' | 'reviewConfiguration' | 'execute'> & {
+  demoStatus?(): DemoStatusResponse;
+  runDemo?(input: unknown): Promise<LiveExecutionResponse>;
   recoverCompletedExecution?(): Promise<LiveExecutionResponse>;
 };
 
@@ -106,15 +110,24 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
       response.setHeader('Allow', expectedMethod);
       throw new GatewayError('METHOD_NOT_ALLOWED');
     }
-    if (path === '/api/health' || path === '/api/executions/completed') {
+    if ((path === '/api/status' || path === '/api/run') && parsedUrl.search) throw new GatewayError('NOT_FOUND');
+    if (path === '/api/health' || path === '/api/status' || path === '/api/executions/completed') {
       if (Number(request.headers['content-length']) > 0 || request.headers['transfer-encoding'] !== undefined) throw new GatewayError('VALIDATION_ERROR', 400);
-      if (path === '/api/executions/completed') {
+      if (path === '/api/status') {
+        sendJson(response, 200, controller.demoStatus ? controller.demoStatus() : { ready: false,
+          routes: controller.health().routes.map(route => ({ routeId: route.routeId, configured: false })) });
+      } else if (path === '/api/executions/completed') {
         if (parsedUrl.search || !controller.recoverCompletedExecution) throw new GatewayError('NOT_FOUND');
         sendJson(response, 200, await controller.recoverCompletedExecution());
       } else sendJson(response, 200, controller.health());
       return;
     }
     const body = await readJsonBody(request);
+    if (path === '/api/run') {
+      if (!controller.runDemo) throw new GatewayError('LIVE_DISABLED');
+      sendJson(response, 200, await controller.runDemo(body));
+      return;
+    }
     const result = path === '/api/configuration/review' ? await controller.reviewConfiguration(body) : await controller.execute(body);
     sendJson(response, 200, result);
   } catch (error) {

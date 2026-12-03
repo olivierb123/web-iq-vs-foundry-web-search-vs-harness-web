@@ -1,4 +1,4 @@
-import type { ClaimReview, ConfigurationReviewRequest, ConfigurationReviewResponse, ExecutionRecord, GatewayHealthResponse, LiveExecutionRequest, LiveExecutionResponse, RequestInput, RequestPreview, RouteCapability, RouteId, Scenario, SOURCE_GUIDE } from '@app/shared';
+import type { ClaimReview, ConfigurationReviewRequest, ConfigurationReviewResponse, DemoRunRequest, DemoStatusResponse, ExecutionRecord, GatewayHealthResponse, LiveExecutionRequest, LiveExecutionResponse, RequestInput, RequestPreview, RouteCapability, RouteId, Scenario, SOURCE_GUIDE } from '@app/shared';
 
 export interface WorkbenchCatalog {
   asOf: string;
@@ -18,6 +18,8 @@ export interface OfflineClient {
 }
 
 export interface GatewayClient {
+  getDemoStatus(): Promise<DemoStatusResponse>;
+  runDemo(request: DemoRunRequest): Promise<LiveExecutionResponse>;
   getGatewayHealth(): Promise<GatewayHealthResponse>;
   reviewConfiguration(request: ConfigurationReviewRequest): Promise<ConfigurationReviewResponse>;
   executeLive(request: LiveExecutionRequest): Promise<LiveExecutionResponse>;

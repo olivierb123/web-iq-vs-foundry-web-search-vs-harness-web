@@ -26,10 +26,13 @@ const message = schema.object({
 const searchCall = schema.object({
   type: schema.literal('web_search_call'), id: identifier, status: schema.literal('completed'),
   ...itemBinding,
-  action: schema.object({
-    type: schema.literal('search'), query: text.optional(), queries: schema.array(text).max(50).optional(),
-    sources: schema.array(schema.object({ type: schema.literal('url'), url: text }).strict()).max(100).optional(),
-  }).strict(),
+  action: schema.discriminatedUnion('type', [
+    schema.object({
+      type: schema.literal('search'), query: text.optional(), queries: schema.array(text).max(50).optional(),
+      sources: schema.array(schema.object({ type: schema.literal('url'), url: text }).strict()).max(100).optional(),
+    }).strict(),
+    schema.object({ type: schema.literal('open_page'), url: text }).strict(),
+  ]),
 }).strict();
 const mcpCall = schema.object({
   type: schema.literal('mcp_call'), id: identifier, name: identifier, server_label: identifier,
@@ -88,7 +91,7 @@ const response = schema.object({
   output_text: text.optional(), model: text.optional(), metadata: schema.record(schema.string(), text).nullable().optional(),
   conversation: schema.object({ id: identifier }).strict().nullable().optional(), _request_id: identifier.nullable().optional(),
   tools: schema.array(schema.unknown()).max(1).optional(), instructions: text.nullable().optional(),
-  parallel_tool_calls: schema.boolean().optional(), tool_choice: schema.literal('auto').optional(),
+  parallel_tool_calls: schema.boolean().optional(), tool_choice: schema.enum(['auto', 'required']).optional(),
   previous_response_id: schema.null().optional(), store: schema.boolean().optional(),
   max_output_tokens: tokenCount, max_tool_calls: tokenCount, temperature: schema.number().optional(), top_p: schema.number().optional(),
   top_logprobs: tokenCount, prompt_cache_retention: schema.literal('in_memory').nullable().optional(),
@@ -152,12 +155,28 @@ function reportedDate(seconds: number | null | undefined): string | null {
   return new Date(milliseconds).toISOString();
 }
 
+function rejectFilteredResponse(input: unknown): void {
+  const filters = schema.object({
+    incomplete_details: schema.object({ reason: schema.string().max(128).optional() }).passthrough().nullable().optional(),
+    content_filters: schema.array(schema.object({ blocked: schema.boolean().optional(),
+      content_filter_results: schema.record(identifier, schema.object({ filtered: schema.boolean().optional(),
+        blocked: schema.boolean().optional() }).passthrough()).optional(),
+    }).passthrough()).max(100).optional(),
+  }).passthrough().safeParse(input);
+  if (filters.success && (filters.data.incomplete_details?.reason === 'content_filter'
+    || filters.data.content_filters?.some(filter => filter.blocked
+      || Object.values(filter.content_filter_results ?? {}).some(category => category.filtered || category.blocked)))) {
+    throw new GatewayError('CONTENT_FILTERED');
+  }
+}
+
 export function normalizeNativeWebResponse(input: unknown, config: Readonly<OperatorConfig>, request: Readonly<NormalizedRequestInput>): ExecutionRecord {
   if (config.nativeFetchMode !== 'managed-egress-demo') throw new GatewayError('GATEWAY_UNAVAILABLE');
   let bytes: number;
   try { bytes = Buffer.byteLength(JSON.stringify(input)); }
   catch { throw new GatewayError('PROVIDER_FAILURE'); }
   if (bytes > MAX_PROVIDER_BYTES) throw new GatewayError('PROVIDER_FAILURE');
+  rejectFilteredResponse(input);
   const actual = parseEvidence(response.extend({ response_id: identifier.optional(), agent_session_id: identifier.optional() }), input);
   const pin = agentForRoute(config, 'harness-web');
   if (!actual.agent_reference || actual.agent_reference.name !== pin.name || actual.agent_reference.version !== pin.version) {
@@ -224,6 +243,7 @@ export function normalizeFoundryResponse(route: FoundryRoute, input: unknown, co
   try { bytes = Buffer.byteLength(JSON.stringify(input)); }
   catch { throw new GatewayError('PROVIDER_FAILURE'); }
   if (bytes > MAX_PROVIDER_BYTES) throw new GatewayError('PROVIDER_FAILURE');
+  rejectFilteredResponse(input);
   const actual = parseEvidence(response, input);
   const pin = agentForRoute(config, route);
   const matchesAgent = (reference: schema.infer<typeof agentReference> | undefined) => !reference
@@ -281,7 +301,8 @@ export function normalizeFoundryResponse(route: FoundryRoute, input: unknown, co
       }
     } else if (route === 'foundry-direct' && header.type === 'web_search_call') {
       const returned = parseEvidence(searchCall, item);
-      for (const source of returned.action.sources ?? []) safeCitationUrl(source.url);
+      if (returned.action.type === 'open_page') safeCitationUrl(returned.action.url);
+      else for (const source of returned.action.sources ?? []) safeCitationUrl(source.url);
       calls += 1;
       events.push({ id: returned.id, name: 'web_search', status: 'completed', reportedAt: null });
     } else if (route === 'foundry-toolbox' && header.type === 'mcp_list_tools') {
@@ -293,21 +314,25 @@ export function normalizeFoundryResponse(route: FoundryRoute, input: unknown, co
       if (!config.toolbox || returned.server_label !== config.toolbox.serverLabel || returned.name !== config.toolbox.toolName) throw new GatewayError('PROVIDER_FAILURE');
       parseEvidence(schema.record(schema.string(), schema.unknown()), boundedJson(returned.arguments));
       const payload = boundedJson(returned.output);
-      const before = toolCitations.size;
+      let returnedCitationCount = 0;
+      const addToolCitation = (citation: schema.infer<typeof annotation>) => {
+        addCitation(citation, true);
+        returnedCitationCount += 1;
+      };
       const documents = mcpDocuments.safeParse(payload);
       if (documents.success) {
         for (const document of documents.data.documents) {
-          for (const citation of markdownCitations(document.content)) addCitation(citation, true);
+          for (const citation of markdownCitations(document.content)) addToolCitation(citation);
         }
       } else {
         const rpc = rpcResult.safeParse(payload);
         const result = rpc.success ? rpc.data.result : parseEvidence(mcpResult, payload);
         if (result._meta.tool_configuration.name !== undefined && result._meta.tool_configuration.name !== config.toolbox.toolName) throw new GatewayError('PROVIDER_FAILURE');
         for (const content of result.content) {
-          for (const citation of [...(content._meta?.annotations ?? []), ...(content.resource._meta?.annotations ?? [])]) addCitation(citation, true);
+          for (const citation of [...(content._meta?.annotations ?? []), ...(content.resource._meta?.annotations ?? [])]) addToolCitation(citation);
         }
       }
-      if (toolCitations.size === before) throw new GatewayError('PROVIDER_FAILURE');
+      if (!returnedCitationCount) throw new GatewayError('PROVIDER_FAILURE');
       calls += 1;
       events.push({ id: returned.id, name: `${returned.server_label}/${returned.name}`, status: 'completed', reportedAt: null });
     } else throw new GatewayError('PROVIDER_FAILURE');
@@ -315,7 +340,7 @@ export function normalizeFoundryResponse(route: FoundryRoute, input: unknown, co
   if (!calls || !texts.length || !texts.join('').trim() || !citations.size || citations.size > 100
     || (route === 'foundry-toolbox' && [...citations.keys()].some(url => !toolCitations.has(url)))) {
     process.stderr.write(`${JSON.stringify({ kind: 'foundry_evidence_incomplete', calls, textParts: texts.length, citations: citations.size })}\n`);
-    throw new GatewayError('PROVIDER_FAILURE');
+    throw new GatewayError(!calls || !citations.size ? 'WEB_EVIDENCE_MISSING' : 'PROVIDER_FAILURE');
   }
   return ExecutionRecordSchema.parse({
     kind: 'actual-provider-evidence', id: actual.id, routeId: route, stage: 'search', status: 'completed',

@@ -1,4 +1,3 @@
-import { Badge } from '@fluentui/react-components';
 import type { ReactNode } from 'react';
 
 export function PageHeading({ title, children }: { title: string; children?: ReactNode }) {
@@ -6,9 +5,8 @@ export function PageHeading({ title, children }: { title: string; children?: Rea
     <header className="page-heading">
       <div>
         <h1 tabIndex={-1} data-page-title>{title}</h1>
-        <p className="muted">Source context <time dateTime="2026-12-01">December 1, 2026</time>, not a verification date</p>
       </div>
-      <div className="inline-row"><Badge appearance="outline" color="informative">Local</Badge>{children}</div>
+      {children && <div className="inline-row">{children}</div>}
     </header>
   );
 }

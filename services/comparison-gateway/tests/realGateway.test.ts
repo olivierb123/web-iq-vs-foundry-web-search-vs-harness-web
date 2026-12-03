@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { executionStages, RequestInputSchema } from '@app/shared';
+import { DemoRunRequestSchema, executionStages, RequestInputSchema } from '@app/shared';
 import type { LiveExecutionRequest, RequestInput, RouteId } from '@app/shared';
 import {
   APPROVED_ACCOUNT_ID, APPROVED_PROJECT_ENDPOINT, APPROVED_PROJECT_ID, APPROVED_RAI_ID, parseOperatorConfig, toolboxEndpoint,
@@ -7,6 +7,7 @@ import {
 } from '../src/operatorConfig.ts';
 import { verifyFoundryReadback } from '../src/foundryReview.ts';
 import { createRealGatewayController, handleOperatorCommand } from '../src/realExecutionGate.ts';
+import { createDemoApi } from '../src/demoApi.ts';
 import { syntheticNativeWebResponse, syntheticOperatorConfig, syntheticReadback, syntheticSearchResponse, syntheticTransportFixture, SYNTHETIC_NOW } from './syntheticFoundry.ts';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
@@ -28,6 +29,22 @@ describe('SYNTHETIC metadata-only operator configuration, not verification', () 
     const { operatorExecutionEnabled: ignoredSwitch, ...input } = syntheticOperatorConfig();
     expect(ignoredSwitch).toBe(true);
     expect(parseOperatorConfig(input).operatorExecutionEnabled).toBe(false);
+  });
+
+  it('requires an explicit boolean opt-in for manual testing without granting startup authority', () => {
+    vi.stubEnv('MANUAL_TESTING_ENABLED', 'true');
+    const fetchGuard = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('SYNTHETIC forbidden network'));
+    expect(parseOperatorConfig(syntheticOperatorConfig()).manualTestingEnabled).toBe(false);
+    expect(() => parseOperatorConfig({ ...syntheticOperatorConfig(), manualTestingEnabled: 'true' })).toThrowError();
+    const config = parseOperatorConfig({ ...syntheticOperatorConfig(), manualTestingEnabled: true });
+    expect(config.manualTestingEnabled).toBe(true);
+    const { controller } = createRealGatewayController(config);
+    expect(controller.health().liveEnabled).toBe(false);
+    for (const route of controller.health().routes) {
+      expect(route.review).toBeNull();
+      expect(route.approval).toBeNull();
+    }
+    expect(fetchGuard).not.toHaveBeenCalled();
   });
 
   it('supports a direct-only deployment without advertising undeployed routes or making startup requests', async () => {
@@ -223,7 +240,7 @@ function syntheticRealFixture(configChanges: Record<string, unknown> = {}) {
 }
 
 describe('SYNTHETIC real-controller composition through fake credentials and transport', () => {
-  it('executes standalone Web IQ only through its own reviewed API and finite exact-request consent', async () => {
+  it.each([false, true])('executes standalone Web IQ only through its own reviewed API and exact consent; manual mode %s', async manualTestingEnabled => {
     const runtime = syntheticTransportFixture();
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const url = String(input);
@@ -235,14 +252,15 @@ describe('SYNTHETIC real-controller composition through fake credentials and tra
         location: 'global', kind: 'WebIQ.Grounding', sku: { name: 'G3' }, properties: { provisioningState: 'Succeeded' } });
       return runtime.fetchTransport(input, init);
     });
-    const { controller, operator } = createRealGatewayController({ ...syntheticOperatorConfig(),
+    const { controller, operator } = createRealGatewayController({ ...syntheticOperatorConfig(), manualTestingEnabled,
       webIq: { resourceId: APPROVED_WEBIQ_ID, termsReviewed: true, resourceBindingConfirmed: true } },
     { ...runtime.options, fetch, webIq: { credentials: async () => ({ apiKey: 'SYNTHETIC_PRIVATE_KEY' }) } });
     const route = controller.health().routes.find(item => item.routeId === 'web-iq')!;
     const review = await controller.reviewConfiguration({ route: 'web-iq', configurationRef: route.configurationRef });
     expect(review.matches).toBe(true);
-    const approval = operator.issueFiniteApproval({ route: 'web-iq', configurationReviewRef: review.review!.reference,
-      maxAttempts: 1, expiresAt: SYNTHETIC_NOW + 800 });
+    const approval = manualTestingEnabled ? controller.health().routes.find(item => item.routeId === 'web-iq')!.approval!
+      : operator.issueFiniteApproval({ route: 'web-iq', configurationReviewRef: review.review!.reference,
+        maxAttempts: 1, expiresAt: SYNTHETIC_NOW + 800 });
     const request = RequestInputSchema.parse({ routeId: 'web-iq', question: 'SYNTHETIC actual standalone query', resultTypes: ['Web'] });
     const result = await controller.execute({ request, approvalRef: approval.reference, consentEnvelope: { confirmed: true,
       routeId: 'web-iq', exactRequest: request, configurationReviewRef: review.review!.reference,
@@ -427,6 +445,215 @@ describe('SYNTHETIC real-controller composition through fake credentials and tra
     expect(fixture.controller.health().routes.filter(route => route.approval).every(route => route.approval?.stopped && !route.review)).toBe(true);
     await expect(fixture.controller.execute(direct.payload)).rejects.toMatchObject({ code: 'LIVE_DISABLED' });
     expect(fixture.calls.filter(call => call.url.includes('/responses'))).toHaveLength(1);
+  });
+});
+
+describe('SYNTHETIC uncapped manual testing, not paid runtime verification', () => {
+  it('keeps the configured manual service healthy without a review or after review expiry, without claiming provider readiness', async () => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true });
+    expect(fixture.controller.health()).toMatchObject({ status: 'healthy', liveEnabled: false, configurationStatus: 'unverified', providersProbed: false });
+    expect(fixture.fetchTransport).not.toHaveBeenCalled();
+    await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    fixture.advance(1000);
+    expect(fixture.controller.health()).toMatchObject({ status: 'healthy', liveEnabled: false, configurationStatus: 'unverified' });
+    expect(fixture.state().review).toBeNull();
+    fixture.operator.stop();
+    expect(fixture.controller.health()).toMatchObject({ status: 'degraded', liveEnabled: false });
+  });
+
+  it.each(['foundry-direct', 'foundry-toolbox'] as const)('allows repeated %s calls after review without finite grants or a hidden counter', async route => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true });
+    fixture.setResponse(syntheticSearchResponse(route));
+    const review = await fixture.controller.reviewConfiguration({ route, configurationRef: fixture.state(route).configurationRef });
+    const approval = fixture.state(route).approval!;
+    expect(approval).toMatchObject({ mode: 'manual', remainingAttempts: null, stopped: false });
+    expect(fixture.controller.health()).toMatchObject({ manualTestingEnabled: true, liveEnabled: true });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(fixture.controller.execute(fixture.payload({ routeId: route, question: `SYNTHETIC manual ${attempt}` },
+        review.review!.reference, approval.reference))).resolves.toMatchObject({ executionRecord: { status: 'completed' } });
+    }
+    expect(fixture.state(route).approval).toMatchObject({ mode: 'manual', remainingAttempts: null, running: false, stopped: false });
+    expect(fixture.calls.filter(call => call.url.includes('/responses'))).toHaveLength(3);
+  });
+
+  it('keeps manual testing disabled when the operator execution switch is off', async () => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true, operatorExecutionEnabled: false });
+    const review = await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    expect(review.matches).toBe(true);
+    expect(fixture.state().approval).toBeNull();
+    expect(fixture.controller.health().liveEnabled).toBe(false);
+    expect(() => fixture.operator.resumeManualTesting()).toThrowError('Live execution is disabled.');
+  });
+
+  it.each(['missing', 'request', 'stage'] as const)('still rejects %s exact-request consent before provider work', async variant => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true });
+    const review = await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    const payload = fixture.payload({ routeId: 'foundry-direct', question: 'SYNTHETIC consent required' }, review.review!.reference, fixture.state().approval!.reference);
+    if (variant === 'request') payload.request.question = 'SYNTHETIC changed after consent';
+    if (variant === 'stage') payload.consentEnvelope.outboundStages = ['fetch'];
+    fixture.calls.length = 0;
+    await expect(fixture.controller.execute(variant === 'missing' ? { request: payload.request, approvalRef: payload.approvalRef } : payload))
+      .rejects.toMatchObject({ code: 'CONSENT_REQUIRED' });
+    expect(fixture.calls).toHaveLength(0);
+    expect(fixture.state().approval?.remainingAttempts).toBeNull();
+  });
+
+  it('requires a new review after expiry and rejects the previous manual reference', async () => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true });
+    const review = await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    const payload = fixture.payload({ routeId: 'foundry-direct', question: 'SYNTHETIC expiring review' }, review.review!.reference, fixture.state().approval!.reference);
+    fixture.advance(1000);
+    fixture.calls.length = 0;
+    await expect(fixture.controller.execute(payload)).rejects.toMatchObject({ code: 'CONFIGURATION_UNVERIFIED' });
+    expect(fixture.calls).toHaveLength(0);
+    await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    await expect(fixture.controller.execute(payload)).rejects.toMatchObject({ code: 'APPROVAL_EXHAUSTED' });
+    expect(fixture.state().approval?.reference).not.toBe(payload.approvalRef);
+  });
+
+  it('keeps operator stop latched across reviews until an explicit private manual resume', async () => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true });
+    await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    fixture.operator.stop();
+    const review = await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    expect(fixture.state().approval?.stopped).toBe(true);
+    expect(fixture.controller.health().liveEnabled).toBe(false);
+    await expect(fixture.controller.execute(fixture.payload({ routeId: 'foundry-direct', question: 'SYNTHETIC stopped' },
+      review.review!.reference, fixture.state().approval!.reference))).rejects.toMatchObject({ code: 'LIVE_DISABLED' });
+    expect(() => handleOperatorCommand({ command: 'resume-manual', route: 'foundry-direct' }, fixture.operator)).toThrowError();
+    expect(handleOperatorCommand({ command: 'resume-manual' }, fixture.operator)).toEqual({ manualTestingEnabled: true, stopped: false });
+    expect(fixture.state().review).toBeNull();
+    await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    expect(fixture.state().approval).toMatchObject({ mode: 'manual', remainingAttempts: null, stopped: false });
+    expect(fixture.controller.health().liveEnabled).toBe(true);
+  });
+
+  it('cannot enable manual testing through the operator command in the default finite configuration', () => {
+    const fixture = syntheticRealFixture();
+    expect(() => handleOperatorCommand({ command: 'resume-manual' }, fixture.operator)).toThrowError('Live execution is disabled.');
+    expect(fixture.controller.health().liveEnabled).toBe(false);
+    expect('resumeManualTesting' in fixture.controller).toBe(false);
+  });
+
+  it.each(['partial', 'http400'] as const)('fails only the submitted manual request on %s without retrying or shutting down subsequent explicit requests', async failure => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true });
+    const review = await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    const payload = fixture.payload({ routeId: 'foundry-direct', question: 'SYNTHETIC manual failure' }, review.review!.reference, fixture.state().approval!.reference);
+    const original = fixture.fetchTransport.getMockImplementation()!;
+    if (failure === 'partial') fixture.setResponse({ status: 'partial' });
+    else fixture.fetchTransport.mockImplementation(async (input, init) => String(input).endsWith('/responses') && init?.method === 'POST'
+      ? Response.json({ error: 'SYNTHETIC bad request' }, { status: 400 }) : original(input, init));
+    const responseCalls = () => fixture.fetchTransport.mock.calls.filter(([input, init]) => String(input).endsWith('/responses') && init?.method === 'POST');
+    await expect(fixture.controller.execute(payload)).rejects.toMatchObject({ code: 'PROVIDER_FAILURE' });
+    expect(responseCalls()).toHaveLength(1);
+    expect(fixture.controller.health()).toMatchObject({ status: 'healthy', liveEnabled: false });
+    fixture.fetchTransport.mockImplementation(original);
+    const renewed = await fixture.controller.reviewConfiguration({ route: 'foundry-direct', configurationRef: fixture.state().configurationRef });
+    await expect(fixture.controller.execute(payload)).rejects.toMatchObject({ code: 'APPROVAL_EXHAUSTED' });
+    fixture.setResponse(syntheticSearchResponse());
+    const next = fixture.payload(payload.request, renewed.review!.reference, fixture.state().approval!.reference);
+    await expect(fixture.controller.execute(next)).resolves.toMatchObject({ executionRecord: { status: 'completed' } });
+    expect(responseCalls()).toHaveLength(2);
+  });
+
+  it('keeps combined fetch separately consented and consumes its source receipt exactly once without a counter', async () => {
+    const fixture = syntheticRealFixture({ manualTestingEnabled: true, nativeFetchMode: 'managed-egress-demo' });
+    const review = await fixture.controller.reviewConfiguration({ route: 'search-then-fetch', configurationRef: fixture.state('search-then-fetch').configurationRef });
+    const approval = fixture.state('search-then-fetch').approval!;
+    const search = fixture.payload({ routeId: 'search-then-fetch', question: 'SYNTHETIC uncapped staged search' }, review.review!.reference, approval.reference);
+    const searched = await fixture.controller.execute(search);
+    const candidates = searched.executionRecord.candidateSet!;
+    const selectedUrls = [candidates.candidates[0].url];
+    const fetch = fixture.payload({ ...search.request, selectedUrls, sourceSetRef: candidates.reference }, review.review!.reference, approval.reference);
+    fixture.setResponse(syntheticNativeWebResponse(fixture.config, selectedUrls));
+    await expect(fixture.controller.execute({ ...fetch, consentEnvelope: search.consentEnvelope })).rejects.toMatchObject({ code: 'CONSENT_REQUIRED' });
+    await expect(fixture.controller.execute(fetch)).resolves.toMatchObject({ executionRecord: { stage: 'fetch', status: 'completed' } });
+    const calls = fixture.calls.length;
+    await expect(fixture.controller.execute(fetch)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(fixture.calls).toHaveLength(calls);
+    expect(fixture.state('search-then-fetch').approval?.remainingAttempts).toBeNull();
+  });
+});
+
+describe('SYNTHETIC thin demo API without gateway review or allowance sessions', () => {
+  const payload = (input: RequestInput) => {
+    const request = RequestInputSchema.parse(input);
+    return DemoRunRequestSchema.parse({ request, consent: { confirmed: true, exactRequest: request, outboundStages: executionStages(request) } });
+  };
+  const fixture = (changes: Record<string, unknown> = {}) => {
+    const runtime = syntheticTransportFixture();
+    let now = SYNTHETIC_NOW;
+    const api = createDemoApi({ ...syntheticOperatorConfig(), manualTestingEnabled: true, nativeFetchMode: 'managed-egress-demo', ...changes },
+      { ...runtime.options, now: () => now });
+    return { ...runtime, ...api, advance: (milliseconds: number) => { now += milliseconds; } };
+  };
+
+  it('starts ready without provider calls, gateway reviews, allowance IDs or expiry windows', () => {
+    const demo = fixture();
+    expect(demo.controller.demoStatus().ready).toBe(true);
+    expect(demo.fetchTransport).not.toHaveBeenCalled();
+    expect(demo.credentialFactory).not.toHaveBeenCalled();
+    demo.advance(10000000);
+    expect(demo.controller.demoStatus().ready).toBe(true);
+    expect(demo.controller.health().liveEnabled).toBe(false);
+  });
+
+  it.each(['foundry-direct', 'foundry-toolbox', 'harness-web'] as const)('runs consented %s directly with server-validated pins and real evidence decoding', async routeId => {
+    const demo = fixture();
+    const request = { routeId, question: 'SYNTHETIC direct API task', ...(routeId === 'harness-web' ? { url: 'https://learn.microsoft.com/azure/foundry/' } : {}) };
+    demo.setResponse(routeId === 'harness-web' ? syntheticNativeWebResponse(demo.config, [request.url!]) : syntheticSearchResponse(routeId));
+    await expect(demo.controller.runDemo(payload(request))).resolves.toMatchObject({ executionRecord: { routeId, status: 'completed' } });
+    expect(demo.fetchTransport.mock.calls.filter(([url, init]) => String(url).includes('/responses') && init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it.each(['missing', 'changed', 'stage'] as const)('rejects %s consent before credential or provider work', async variant => {
+    const demo = fixture();
+    const request = payload({ routeId: 'foundry-direct', question: 'SYNTHETIC consent required' });
+    if (variant === 'changed') request.request.question = 'SYNTHETIC changed after consent';
+    if (variant === 'stage') request.consent.outboundStages = ['fetch'];
+    await expect(demo.controller.runDemo(variant === 'missing' ? { request: request.request } : request)).rejects.toMatchObject({ code: 'CONSENT_REQUIRED' });
+    expect(demo.fetchTransport).not.toHaveBeenCalled();
+    expect(demo.credentialFactory).not.toHaveBeenCalled();
+  });
+
+  it('keeps errors request-local and operator Stop effective without allowing concurrent runs', async () => {
+    const demo = fixture();
+    const request = payload({ routeId: 'foundry-direct', question: 'SYNTHETIC direct API failure' });
+    demo.setResponse({ status: 'partial' });
+    await expect(demo.controller.runDemo(request)).rejects.toMatchObject({ code: 'PROVIDER_FAILURE' });
+    expect(demo.controller.demoStatus().ready).toBe(true);
+    demo.setResponse(syntheticSearchResponse());
+    const first = demo.controller.runDemo(request);
+    await expect(demo.controller.runDemo(request)).rejects.toMatchObject({ code: 'EXECUTION_IN_PROGRESS' });
+    await first;
+    demo.operator.stop();
+    await expect(demo.controller.runDemo(request)).rejects.toMatchObject({ code: 'LIVE_DISABLED' });
+    demo.operator.resumeManualTesting();
+    await expect(demo.controller.runDemo(request)).resolves.toMatchObject({ executionRecord: { status: 'completed' } });
+    const disabled = fixture({ manualTestingEnabled: false });
+    await expect(disabled.controller.runDemo(request)).rejects.toMatchObject({ code: 'LIVE_DISABLED' });
+  });
+
+  it('keeps combined sources server-owned, separately consented, bounded and one-use without a gateway session', async () => {
+    const demo = fixture();
+    const searched = await demo.controller.runDemo(payload({ routeId: 'search-then-fetch', question: 'SYNTHETIC direct API sources' }));
+    const sources = searched.executionRecord.candidateSet!;
+    const selectedUrls = [sources.candidates[0].url];
+    const fetch = payload({ ...searched.executionRecord.request!, selectedUrls, sourceSetRef: sources.reference });
+    const forged = payload({ ...fetch.request, sourceSetRef: 'SYNTHETIC_FORGED' });
+    const calls = demo.calls.length;
+    await expect(demo.controller.runDemo(forged)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(demo.calls).toHaveLength(calls);
+    demo.setResponse(syntheticNativeWebResponse(demo.config, selectedUrls));
+    await expect(demo.controller.runDemo(fetch)).resolves.toMatchObject({ executionRecord: { stage: 'fetch', status: 'completed' } });
+    const completed = demo.calls.length;
+    await expect(demo.controller.runDemo(fetch)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(demo.calls).toHaveLength(completed);
+    demo.setResponse(syntheticSearchResponse());
+    const next = await demo.controller.runDemo(payload({ routeId: 'search-then-fetch', question: 'SYNTHETIC expiring sources' }));
+    demo.advance(501);
+    await expect(demo.controller.runDemo(payload({ ...next.executionRecord.request!, selectedUrls: [next.executionRecord.candidateSet!.candidates[0].url],
+      sourceSetRef: next.executionRecord.candidateSet!.reference }))).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   });
 });
 

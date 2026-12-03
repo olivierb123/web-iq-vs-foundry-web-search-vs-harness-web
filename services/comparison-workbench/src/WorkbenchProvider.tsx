@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { LiveExecutionResponseSchema } from '@app/shared';
 import { api } from './api';
 import { readPreviewState } from './api/previewState';
 import type { PreviewDataState } from './api/previewState';
 import { attachPreview, createEditorState } from './editorState';
-import { WorkbenchContext, upsertExecution } from './workbenchContext';
+import { WorkbenchContext, comparisonAfterExecution, upsertExecution } from './workbenchContext';
 import type { GatewayState } from './workbenchContext';
 
 export function WorkbenchProvider({ children }: { children: ReactNode }) {
@@ -24,7 +25,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [comparison, setComparison] = useState({ left: '', right: '' });
 
   return (
-    <WorkbenchContext.Provider value={{ catalog, editor, setEditor, records, recordExecution: response => setRecords(previous => upsertExecution(previous, response)), gateway, setGateway, gatewayInFlightRef, fixture, setFixture, requestTab, setRequestTab, evidenceTab, setEvidenceTab, comparison, setComparison }}>
+    <WorkbenchContext.Provider value={{ catalog, editor, setEditor, records, recordExecution: response => {
+      const decoded = LiveExecutionResponseSchema.parse(response);
+      setRecords(previous => upsertExecution(previous, decoded));
+      setComparison(previous => comparisonAfterExecution(previous, decoded.executionRecord.id));
+      setEvidenceTab('results');
+    }, gateway, setGateway, gatewayInFlightRef, fixture, setFixture, requestTab, setRequestTab, evidenceTab, setEvidenceTab, comparison, setComparison }}>
       {children}
     </WorkbenchContext.Provider>
   );

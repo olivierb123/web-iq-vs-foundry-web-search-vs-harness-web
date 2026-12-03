@@ -1,5 +1,19 @@
 # Local Comparison Gateway
 
+## Active Thin Demo API
+
+Current scenario reliability changes: ordinary pinned direct/toolbox search invocations send tool_choice required, as documented by Foundry; the Microsoft Copilot reader still receives only its supported agent-scoped fields. The decoder accepts a completed native web_search open_page action after public-URL checks, and each completed toolbox result must contain valid citations but may overlap earlier results. Content-filtered responses and answers without search/citation evidence remain rejected with distinct safe error codes. No content-safety or identity policy was weakened.
+
+Fresh live results now cover all four presets and all five routes, including browser-driven combined search and selected-source fetch. Seven of the separately approved twelve calls were used; all final route checks returned HTTP 200. Current local gates pass 547 application tests, lint and all builds; infrastructure is unchanged from the prior 12-test pass. See [the runtime report](../../docs/runtime-validation-report.md) for the actual per-route IDs, citations, consumed budget and preserved initial parser failure. Older verification totals below are historical.
+
+The educational workbench no longer uses the gateway review/allowance controller. With the existing private manual-testing configuration, the CLI selects [src/demoApi.ts](src/demoApi.ts): a thin provider API exposing GET /api/status and POST /api/run. The browser only needs POST /api/run after its local exact-request confirmation; there are no health/review/preparation calls, session references or allowance IDs. The historical gateway endpoints remain disabled on this active composition. Legacy finite-mode code is retained separately, not silently used by the demo.
+
+The thin request contains only request and consent (confirmed true, exactRequest and one outbound stage). Missing/edited/stage-mismatched consent fails before credentials or provider work. Secrets stay server-side; submitted requests still validate the configured identity, actual provider metadata, selected native URLs and source policy. Combined discovery/fetch has a bounded, expiring, one-use source receipt with separately confirmed stages and checked fingerprints; it is not an allowance session. Provider errors affect only the submitted request, with no automatic retry. Explicit operator Stop remains effective.
+
+The complete UI path was live-verified with Web IQ HTTP 200 and five returned citations after replacing the gateway. The user's two-check diagnostic approval is exhausted; no other route was live-invoked for this refactor. The earlier HTTP 400 was not reproduced and its original cause remains unknown. Fixed HTTP-400 errors now identify Web IQ without exposing its body or credentials. Local gates pass 537 application tests, lint and all builds; infrastructure remains unchanged from the prior 12-test pass. See [the runtime report](../../docs/runtime-validation-report.md).
+
+The existing package/folder names are retained to avoid breaking repository commands. The old descriptions below are historical reference for the former gateway, not instructions for the active educational demo.
+
 Node.js 22+, HTTP primitives, TypeScript NodeNext ESM, frozen compiled `@app/shared` contracts. Default startup remains provider-free, disabled and unconfigured. Historical preparation-only results below are distinct from the explicitly approved direct-demo validation described here.
 
 ## Current Full-Demo Implementation
@@ -8,11 +22,29 @@ All five adapters are implemented. The all-route operator config uses actual dep
 
 Native fetch is the real Microsoft Copilot agent-scoped Responses path, never application page fetching. Public-DNS/HTTPS preflight, exact selected URLs, current pinned reader/policy, paired completed web_fetch outputs and final-summary extraction are required. Pagination stays on the same selected URL; raw tool content and reasoning are discarded. Redirect-chain and native HTTP-status details remain Unknown under the explicitly approved demo boundary. Combined receipts are consumed before dispatch and search/fetch need separate exact consent.
 
-Actual direct and toolbox UI calls and both combined stages succeed. Native standalone's pagination decoder is corrected against its existing completed response; a third harness call was not made. Toolbox native document results use a structured Markdown parser only to extract returned citation links, never retain grounding passages. Latest gates: 498 application tests, unchanged infra 12, lint/build PASS; see ../../docs/runtime-validation-report.md for actual evidence and retained failures.
+Actual direct and toolbox UI calls and both combined stages succeed. Native standalone's pagination decoder is corrected against its existing completed response; a third harness call was not made. Toolbox native document results use a structured Markdown parser only to extract returned citation links, never retain grounding passages. Current local validation covers 523 application tests and passing lint/build checks; infrastructure is unchanged from its prior 12-test pass. See ../../docs/runtime-validation-report.md for actual evidence and retained failures; paid provider behavior was not re-tested for the UI simplification.
 
 Standalone Web IQ uses the real https://api.microsoft.ai/v3/auto API, not a Foundry fallback. The user corrected a duplicate paste in the ignored 0600 operator/webiq-credentials.json. One separately approved request then completed through the real UI: gateway POST /api/live/execute HTTP 200, record webiq_6b1038f793e14202a6a6881805157062, five returned Microsoft Learn citations and their original dates. Both earlier failures remain preserved. This verifies authentication for that request, not independent portal-profile ownership. Diagnostics expose status/schema paths only; missing metadata stays Unknown, named Scopes must report applied true and inline site filters with News fail locally. Evidence never retains grounding passages or a key.
 
-The original completion ledger remains unchanged at nine checks under its ten-total/two-per-route scope. A new explicit one-request exception authorized the successful third Web IQ check, recorded separately in .azure/webiq-corrected-key-verification-2026-12-02T15-23-40.122Z-969974f9/: ten checks overall, no reset, automatic retry or restored manual authority. Execution is explicitly stopped and any further paid request needs new finite approval. No application code changed for the credential correction. All prior preparation-only statements below are historical and do not supersede this checkpoint.
+The original completion ledger remains unchanged at nine checks, plus the separately approved single corrected-key Web IQ check: ten overall. Those consumed approvals and earlier failures remain historical evidence. A subsequent explicit approval enabled uncapped local manual testing; it does not authorize assistant-run paid checks or cloud changes. Preparation-only statements below are historical and do not supersede this checkpoint.
+
+## Uncapped Manual Testing
+
+The private operator configuration can explicitly set manualTestingEnabled true; it defaults false and cannot be enabled by an environment variable or an HTTP field. Manual service health is healthy while the local backend is available and not explicitly stopped; review expiry alone does not make the service degraded. The UI connects automatically and shows Ready plus Run, without manual review or allowance controls. Clicking Run performs read-only preparation, reusing current reviewed metadata or renewing it automatically, then opens the exact-request confirmation. That preparation cannot dispatch inference. Valid combined-stage reviews are reused so preparation does not invalidate returned source receipts.
+
+Internal manual authority remains route/review-bound, identified by mode manual and remainingAttempts null, not a hidden large counter. Its expiry is handled automatically on the next Run. Server metadata fingerprints, identity, source restrictions, exact consent and one-use receipts remain enforced. Startup makes no provider calls and restores no prior review/reference. A manual provider/normalization error fails only that explicit request, without retrying or globally disabling later requests. Finite-mode failure behavior and explicit operator Stop remain latched. The strictly local command below resumes an explicit stop only when manual mode was configured; automatic preparation handles validation on the next Run:
+
+```json
+{"command":"resume-manual"}
+```
+
+The existing stop command remains:
+
+```json
+{"command":"stop"}
+```
+
+Finite approval remains the default and can still be issued explicitly, including its original failure latch. There is no HTTP grant, configuration-write or manual-mode enable endpoint. The gateway also owns credential isolation, delegated Azure authentication, provider routing and evidence normalization; it is not just the request limiter. This trusted-local mode does not establish a human-only client or production/multi-user authorization. Assistant-driven paid calls still require separate finite approval. The server must remain running locally; no operating-system service or cloud deployment is installed by this mode.
 
 ## Historical Direct Demo
 
@@ -62,7 +94,7 @@ The socket peer and Host must be loopback. Host allows `127.0.0.1`, `localhost`,
 - `createRealGatewayController(metadata, options?)` returns separate `{ controller, operator }` facades. Metadata is strictly parsed/deeply frozen. Optional fake `fetch`, `credentialFactory` and clock are trusted in-process test dependencies, never HTTP/config fields.
 - `createGatewayServer(controller?)` constructs a non-listening server. `startGateway({ port?, controller? })` explicitly starts only `127.0.0.1`, default port 8787; port 0 is ephemeral. Both default to the unchanged disabled controller.
 - `runCli(args?)`, `parseCliPort(args)`, `parseCliOptions(args)`, `parseOperatorConfig(input)` and `loadOperatorConfig(path)` provide explicit local composition. Imports/builds do not start servers, review metadata or issue approvals.
-- `handleOperatorCommand(input, operator)` handles the strict local `approve`/`stop` command shapes. Only `operator.issueFiniteApproval(...)` issues authority; `operator.stop()` revokes reviews, receipts and allowances.
+- `handleOperatorCommand(input, operator)` handles strict local `approve`, `stop` and `resume-manual` commands. Finite grants use `operator.issueFiniteApproval(...)`; explicit manual configuration authorizes route-bound uncapped authority after review. `operator.stop()` revokes both kinds, reviews and receipts; `operator.resumeManualTesting()` cannot enable an unconfigured manual mode and is not exposed on the HTTP facade.
 
 ## Future Operator Configuration
 

@@ -60,10 +60,23 @@ export const ConsentEnvelopeSchema = z.object({
 export const GatewayErrorCodeSchema = z.enum([
   'LIVE_DISABLED', 'CONFIGURATION_UNVERIFIED', 'CONSENT_REQUIRED', 'APPROVAL_EXHAUSTED',
   'EXECUTION_IN_PROGRESS', 'VALIDATION_ERROR', 'PROVIDER_FAILURE', 'GATEWAY_UNAVAILABLE',
+  'CONTENT_FILTERED', 'WEB_EVIDENCE_MISSING',
+  'WEB_IQ_BAD_REQUEST',
   'ORIGIN_FORBIDDEN', 'NOT_FOUND', 'METHOD_NOT_ALLOWED', 'UNSUPPORTED_MEDIA_TYPE', 'INTERNAL_ERROR',
 ]);
+export const ProviderDiagnosticSchema = z.object({
+  provider: z.literal('web-iq'), httpStatus: z.number().int().min(400).max(599),
+  code: z.enum(['RequestInvalidFormat', 'RequestInvalidMethod', 'HandlerInvalidInput', 'RequestBlockedHeader',
+    'RequestUnsupportedMediaType', 'AuthNoToken', 'AuthTokenParse', 'AuthInvalidApiKey', 'AuthenticationFailed',
+    'AuthExpiredTrial', 'AuthMissingEntryId', 'AuthAppIdSelectionRequired', 'AuthUnauthorizedEntryId',
+    'AuthUnauthorizedAppId', 'AuthUnauthorizedService', 'AuthUserThrottled', 'AuthUserDailyUsageExceeded',
+    'ScopeFailedToApply', 'InternalServerError', 'Unknown']),
+  parameter: z.enum(['query', 'mode', 'maxResponseLength', 'maxCitations', 'responseFilter', 'includeSites',
+    'excludeSites', 'scopeName', 'failOnMissingScope']).nullable(),
+  traceId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).nullable(),
+}).strict();
 export const GatewayErrorResponseSchema = z.object({ error: z.object({
-  code: GatewayErrorCodeSchema, message: z.string().min(1).max(500), details: z.null(),
+  code: GatewayErrorCodeSchema, message: z.string().min(1).max(500), details: ProviderDiagnosticSchema.nullable(),
 }).strict() }).strict();
 export const ConfigurationReviewSnapshotSchema = z.object({
   reference: GatewayReferenceSchema, expiresAt: z.iso.datetime(),
@@ -72,15 +85,22 @@ export const FiniteApprovalSnapshotSchema = z.object({
   reference: GatewayReferenceSchema, expiresAt: z.iso.datetime(),
   remainingAttempts: z.number().int().nonnegative(), stopped: z.boolean(), running: z.boolean(),
 }).strict();
+export const ManualApprovalSnapshotSchema = z.object({
+  reference: GatewayReferenceSchema, expiresAt: z.iso.datetime(), mode: z.literal('manual'),
+  remainingAttempts: z.null(), stopped: z.boolean(), running: z.boolean(),
+}).strict();
+export const ExecutionApprovalSnapshotSchema = z.union([FiniteApprovalSnapshotSchema, ManualApprovalSnapshotSchema]);
 export const GatewayRouteStateSchema = z.object({
   routeId: RouteIdSchema, configurationRef: GatewayReferenceSchema.nullable(),
-  review: ConfigurationReviewSnapshotSchema.nullable(), approval: FiniteApprovalSnapshotSchema.nullable(),
+  review: ConfigurationReviewSnapshotSchema.nullable(), approval: ExecutionApprovalSnapshotSchema.nullable(),
 }).strict();
 export const GatewayHealthResponseSchema = z.object({
   status: z.enum(['healthy', 'degraded']), liveEnabled: z.boolean(),
   configurationStatus: z.enum(['unconfigured', 'unverified', 'reviewed']), providersProbed: z.literal(false),
+  manualTestingEnabled: z.literal(true).optional(),
   routes: z.array(GatewayRouteStateSchema).length(5).refine(routes => new Set(routes.map(route => route.routeId)).size === 5, 'Each route must appear once.'),
-}).strict();
+}).strict().refine(health => health.manualTestingEnabled === true || health.routes.every(route => route.approval?.remainingAttempts !== null),
+  'Uncapped authority requires explicit manual-testing mode.');
 export const ConfigurationReviewRequestSchema = z.object({
   route: RouteIdSchema, configurationRef: GatewayReferenceSchema,
 }).strict();
@@ -93,6 +113,25 @@ export const LiveExecutionRequestSchema = z.object({
   request: RequestInputSchema, approvalRef: GatewayReferenceSchema, consentEnvelope: ConsentEnvelopeSchema,
 }).strict();
 export const LiveExecutionResponseSchema = z.object({ executionRecord: ExecutionRecordSchema }).strict();
+export const DemoRunRequestSchema = z.object({
+  request: RequestInputSchema,
+  consent: z.object({ confirmed: z.literal(true), exactRequest: RequestInputSchema,
+    outboundStages: z.tuple([z.enum(['search', 'fetch'])]) }).strict(),
+}).strict().superRefine((value, context) => {
+  if (JSON.stringify(value.request) !== JSON.stringify(value.consent.exactRequest)) {
+    context.addIssue({ code: 'custom', path: ['consent'], message: 'Consent must match the exact request.' });
+  }
+  const stage = value.request.routeId === 'harness-web'
+    || (value.request.routeId === 'search-then-fetch' && value.request.selectedUrls.length > 0) ? 'fetch' : 'search';
+  if (value.consent.outboundStages[0] !== stage) {
+    context.addIssue({ code: 'custom', path: ['consent'], message: 'Consent must match the outbound stage.' });
+  }
+});
+export const DemoStatusResponseSchema = z.object({
+  ready: z.boolean(),
+  routes: z.array(z.object({ routeId: RouteIdSchema, configured: z.boolean() }).strict()).length(5)
+    .refine(routes => new Set(routes.map(route => route.routeId)).size === 5, 'Each route must appear once.'),
+}).strict();
 export const ClaimReviewSchema = z.object({ id: z.string(), claim: z.string(), detail: z.string(), status: z.enum(['unverified', 'unresolved']), checkedAt: z.null() });
 
 export type RouteId = z.infer<typeof RouteIdSchema>;
@@ -109,12 +148,17 @@ export type NativeToolEvent = z.infer<typeof NativeToolEventSchema>;
 export type ConsentEnvelope = z.infer<typeof ConsentEnvelopeSchema>;
 export type GatewayErrorCode = z.infer<typeof GatewayErrorCodeSchema>;
 export type GatewayErrorResponse = z.infer<typeof GatewayErrorResponseSchema>;
+export type ProviderDiagnostic = z.infer<typeof ProviderDiagnosticSchema>;
 export type ConfigurationReviewSnapshot = z.infer<typeof ConfigurationReviewSnapshotSchema>;
 export type FiniteApprovalSnapshot = z.infer<typeof FiniteApprovalSnapshotSchema>;
+export type ManualApprovalSnapshot = z.infer<typeof ManualApprovalSnapshotSchema>;
+export type ExecutionApprovalSnapshot = z.infer<typeof ExecutionApprovalSnapshotSchema>;
 export type GatewayRouteState = z.infer<typeof GatewayRouteStateSchema>;
 export type GatewayHealthResponse = z.infer<typeof GatewayHealthResponseSchema>;
 export type ConfigurationReviewRequest = z.infer<typeof ConfigurationReviewRequestSchema>;
 export type ConfigurationReviewResponse = z.infer<typeof ConfigurationReviewResponseSchema>;
 export type LiveExecutionRequest = z.infer<typeof LiveExecutionRequestSchema>;
 export type LiveExecutionResponse = z.infer<typeof LiveExecutionResponseSchema>;
+export type DemoRunRequest = z.infer<typeof DemoRunRequestSchema>;
+export type DemoStatusResponse = z.infer<typeof DemoStatusResponseSchema>;
 export type ClaimReview = z.infer<typeof ClaimReviewSchema>;

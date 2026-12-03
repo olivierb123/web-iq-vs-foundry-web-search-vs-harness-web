@@ -23,10 +23,10 @@ export function DataState({ state, onReset, children }: { state: PreviewDataStat
   return (
     <section className="fixture-state" aria-label="Synthetic UI fixture">
       <Badge appearance="outline" color="warning">SYNTHETIC UI FIXTURE</Badge>
-      {state === 'loading' && <LoadingFixture label="Local content loading" />}
-      {state === 'error' && <MessageBar intent="error"><MessageBarBody>Fixture: local content is unavailable. This is not a provider failure.</MessageBarBody></MessageBar>}
-      {state === 'empty' && <div className="empty-state"><DocumentRegular className="empty-icon" aria-hidden /><h2>No local content in this fixture</h2><p>No provider request was submitted.</p></div>}
-      <div><Button icon={<ArrowSyncRegular />} onClick={onReset}>{state === 'error' ? 'Retry local content' : 'Restore bundled content'}</Button></div>
+      {state === 'loading' && <LoadingFixture label="Content loading" />}
+      {state === 'error' && <MessageBar intent="error"><MessageBarBody>Fixture: example content is unavailable. This is not a provider failure.</MessageBarBody></MessageBar>}
+      {state === 'empty' && <div className="empty-state"><DocumentRegular className="empty-icon" aria-hidden /><h2>No content in this fixture</h2><p>No provider request was submitted.</p></div>}
+      <div><Button icon={<ArrowSyncRegular />} onClick={onReset}>{state === 'error' ? 'Retry content' : 'Restore bundled content'}</Button></div>
     </section>
   );
 }

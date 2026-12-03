@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RequestInputSchema } from '@app/shared';
+import { defaultInput, RequestInputSchema } from '@app/shared';
 import { APPROVED_WEBIQ_ID, parseOperatorConfig } from '../src/operatorConfig.ts';
-import { buildWebIqBody, normalizeWebIqResponse, WebIqTransport } from '../src/webIqTransport.ts';
+import { buildWebIqBody, normalizeWebIqError, normalizeWebIqResponse, WebIqTransport } from '../src/webIqTransport.ts';
+import { sanitizeError } from '../src/errors.ts';
 import { syntheticOperatorConfig } from './syntheticFoundry.ts';
 
 const request = RequestInputSchema.parse({ routeId: 'web-iq', question: 'SYNTHETIC public query', resultTypes: ['Web'] });
@@ -19,6 +20,23 @@ function fixture() {
 }
 
 describe('SYNTHETIC standalone Web IQ, never a Foundry fallback', () => {
+  it('sends fresh demo defaults as explicit Web-only sites without a scopeName or a scope fallback', () => {
+    const body = buildWebIqBody(RequestInputSchema.parse(defaultInput('web-iq')));
+    expect(body).toMatchObject({ includeSites: ['bis.org', 'eba.europa.eu'], responseFilter: ['web'] });
+    expect(body).not.toHaveProperty('scopeName');
+    expect(body).not.toHaveProperty('failOnMissingScope');
+  });
+
+  it('retains only documented error codes, recognized parameter names and a safe trace ID', () => {
+    const diagnostic = normalizeWebIqError({ errorCode: 'HandlerInvalidInput', traceId: 'SYNTHETIC_trace_123',
+      userMessage: 'SYNTHETIC_PRIVATE_KEY', technicalDetails: 'scopeName SYNTHETIC_PRIVATE_KEY was not found',
+      privateBody: 'SYNTHETIC_RAW_GROUNDING_DO_NOT_RETAIN' }, 400, 'SYNTHETIC_PRIVATE_KEY');
+    expect(diagnostic).toEqual({ provider: 'web-iq', httpStatus: 400, code: 'HandlerInvalidInput', parameter: 'scopeName', traceId: 'SYNTHETIC_trace_123' });
+    expect(JSON.stringify(diagnostic)).not.toMatch(/SYNTHETIC_PRIVATE_KEY|SYNTHETIC_RAW_GROUNDING/);
+    expect(normalizeWebIqError({ errorCode: 'SYNTHETIC_PRIVATE_KEY', traceId: 'SYNTHETIC_PRIVATE_KEY' }, 400, 'SYNTHETIC_PRIVATE_KEY'))
+      .toMatchObject({ code: 'Unknown', traceId: null, parameter: null });
+  });
+
   it('constructs without credentials or network and reviews only explicit resource and credential metadata', async () => {
     const fake = fixture();
     expect(fake.credentials).not.toHaveBeenCalled();
@@ -88,6 +106,29 @@ describe('SYNTHETIC standalone Web IQ, never a Foundry fallback', () => {
     fake.fetch.mockResolvedValue(new Response('{"error":"SYNTHETIC_PRIVATE_PROVIDER_ERROR"}', { status: 403, headers: { 'Content-Type': 'application/json' } }));
     const error = await fake.transport.invoke(request, current.fingerprint).catch(failure => failure);
     expect(String(error)).not.toContain('SYNTHETIC_PRIVATE_PROVIDER_ERROR');
+    expect(fake.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('identifies Web IQ HTTP 400 without exposing the provider body or retrying', async () => {
+    const fake = fixture();
+    const review = await fake.transport.review();
+    fake.fetch.mockResolvedValue(Response.json({ error: 'SYNTHETIC_PRIVATE_KEY_AND_PROVIDER_BODY' }, { status: 400 }));
+    const error = await fake.transport.invoke(request, review.fingerprint).catch(failure => failure);
+    expect(error).toMatchObject({ code: 'WEB_IQ_BAD_REQUEST' });
+    expect(String(error)).toContain('HTTP 400');
+    expect(String(error)).not.toContain('SYNTHETIC_PRIVATE_KEY');
+    expect(fake.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes safe structured Web IQ rejection diagnostics through the API without reflecting raw messages', async () => {
+    const fake = fixture();
+    const review = await fake.transport.review();
+    fake.fetch.mockResolvedValue(Response.json({ errorCode: 'RequestBlockedHeader', traceId: 'SYNTHETIC_trace',
+      userMessage: 'SYNTHETIC_PRIVATE_KEY_AND_BODY' }, { status: 400 }));
+    const error = await fake.transport.invoke(request, review.fingerprint).catch(failure => failure);
+    const safe = sanitizeError(error);
+    expect(safe.body.error.details).toMatchObject({ provider: 'web-iq', code: 'RequestBlockedHeader', traceId: 'SYNTHETIC_trace', httpStatus: 400 });
+    expect(JSON.stringify(safe)).not.toContain('SYNTHETIC_PRIVATE_KEY_AND_BODY');
     expect(fake.fetch).toHaveBeenCalledTimes(1);
   });
 });
